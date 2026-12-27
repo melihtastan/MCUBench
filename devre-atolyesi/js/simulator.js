@@ -54,6 +54,12 @@
               pinStates[p.id] = { mode: 'INPUT', value: 0, pwm: 0, toneFreq: 0, manual: false };
             }
           }
+          if (def.mcuSpec && def.mcuSpec.ledBuiltin != null) {
+            const ledPinId = (def.mcuSpec.gpioMap && def.mcuSpec.gpioMap[def.mcuSpec.ledBuiltin]) || (`GP${def.mcuSpec.ledBuiltin}`);
+            if (ledPinId && !pinStates[ledPinId]) {
+              pinStates[ledPinId] = { mode: 'INPUT', value: 0, pwm: 0, toneFreq: 0, manual: false };
+            }
+          }
           this.state.boards[c.id] = {
             pinStates,
             builtinLed: false,
@@ -79,94 +85,178 @@
       bs.pinStates[pinId].explicitInput = (mode === 'INPUT');
     }
 
-    // Bir kartın belirli pinine aynı net üzerinden bağlı bir bileşeni bul
-    findDeviceOnPin(circuit, boardId, pinId, simKinds, targetPinId) {
+    // Bir kartın belirli pinine aynı net üzerinden bağlı tüm bileşenleri bul
+    findAllDevicesOnPin(circuit, boardId, pinId, simKinds, targetPinId) {
       const nl = this.state.netlist;
-      if (!nl) return null;
+      if (!nl) return [];
       const netId = nl.pinToNet.get(DA.pinKey(boardId, pinId));
-      if (!netId) return null;
+      if (!netId) return [];
       const net = nl.netById.get(netId);
-      if (!net) return null;
+      if (!net) return [];
       const kinds = Array.isArray(simKinds) ? simKinds : [simKinds];
       const catalog = DA.CATALOG || {};
+      const out = [];
+      const seen = new Set();
       for (const m of net.members) {
+        if (seen.has(m.compId)) continue;
         const comp = circuit.components.find(c => c.id === m.compId);
         const def = comp && catalog[comp.type];
         if (!def || !kinds.includes(def.simKind)) continue;
         if (targetPinId && m.pinId !== targetPinId) continue;
-        return comp;
+        seen.add(m.compId);
+        out.push(comp);
       }
-      return null;
+      return out;
     }
 
-    // Bir kartın I2C (SDA/SCL) hattına bağlı cihazları bul
-    findI2CDevices(circuit, boardId, simKind) {
+    // Bir kartın belirli pinine aynı net üzerinden bağlı ilk bileşeni bul
+    findDeviceOnPin(circuit, boardId, pinId, simKinds, targetPinId) {
+      const list = this.findAllDevicesOnPin(circuit, boardId, pinId, simKinds, targetPinId);
+      return list.length ? list[0] : null;
+    }
+
+    // Beslemeli seviye dönüştürücü (HVx <-> LVx) üzerinden I2C / sinyal netlerini genişlet
+    _expandNetsThroughLevelShifters(circuit, nl, startNetId) {
+      const visited = new Set();
+      if (!startNetId) return visited;
+      const catalog = DA.CATALOG || {};
+      const queue = [startNetId];
+      visited.add(startNetId);
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        for (const c of (circuit.components || [])) {
+          const def = catalog[c.type];
+          if (!def || def.simKind !== 'level_shifter') continue;
+          const nHv = nl.pinToNet.get(DA.pinKey(c.id, 'HV'));
+          const nLv = nl.pinToNet.get(DA.pinKey(c.id, 'LV'));
+          if (!nHv || !nLv) continue;
+          const vHv = this.state.netVoltages[nHv];
+          const vLv = this.state.netVoltages[nLv];
+          if ((vHv != null && vHv <= 2.5) || (vLv != null && vLv <= 1.5)) continue;
+          for (let ch = 1; ch <= 4; ch++) {
+            const nH = nl.pinToNet.get(DA.pinKey(c.id, 'HV' + ch));
+            const nL = nl.pinToNet.get(DA.pinKey(c.id, 'LV' + ch));
+            if (nH === cur && nL && !visited.has(nL)) { visited.add(nL); queue.push(nL); }
+            else if (nL === cur && nH && !visited.has(nH)) { visited.add(nH); queue.push(nH); }
+          }
+        }
+      }
+      return visited;
+    }
+
+    _getBoardI2CNets(circuit, boardId) {
       const catalog = DA.CATALOG || {};
       const board = circuit.components.find(c => c.id === boardId);
-      if (!board) return [];
+      if (!board) return null;
       const bDef = catalog[board.type];
-      if (!bDef || !bDef.mcuSpec || !bDef.mcuSpec.i2c) return [];
+      if (!bDef || !bDef.mcuSpec || !bDef.mcuSpec.i2c) return null;
       const nl = this.state.netlist;
-      if (!nl) return [];
+      if (!nl) return null;
+      const bs = this.state.boards[boardId];
+      const sdaPin = (bs && bs.i2cOverride && bs.i2cOverride.sda) || bDef.mcuSpec.i2c.sda;
+      const sclPin = (bs && bs.i2cOverride && bs.i2cOverride.scl) || bDef.mcuSpec.i2c.scl;
+      const sdaNet = nl.pinToNet.get(DA.pinKey(boardId, sdaPin));
+      const sclNet = nl.pinToNet.get(DA.pinKey(boardId, sclPin));
+      if (!sdaNet || !sclNet) return null;
+      return {
+        nl,
+        sdaNets: this._expandNetsThroughLevelShifters(circuit, nl, sdaNet),
+        sclNets: this._expandNetsThroughLevelShifters(circuit, nl, sclNet)
+      };
+    }
 
-      const sdaNet = nl.pinToNet.get(DA.pinKey(boardId, bDef.mcuSpec.i2c.sda));
-      const sclNet = nl.pinToNet.get(DA.pinKey(boardId, bDef.mcuSpec.i2c.scl));
-      if (!sdaNet || !sclNet) return [];
-
+    // Bir kartın I2C (SDA/SCL) hattına bağlı cihazları bul (seviye dönüştürücü dahil)
+    findI2CDevices(circuit, boardId, simKind) {
+      const bus = this._getBoardI2CNets(circuit, boardId);
+      if (!bus) return [];
+      const catalog = DA.CATALOG || {};
       const found = [];
       for (const c of circuit.components) {
         const def = catalog[c.type];
         if (!def || def.simKind !== simKind) continue;
-        const cSda = nl.pinToNet.get(DA.pinKey(c.id, 'SDA'));
-        const cScl = nl.pinToNet.get(DA.pinKey(c.id, 'SCL'));
-        if (cSda === sdaNet && cScl === sclNet) found.push(c);
+        const cSda = bus.nl.pinToNet.get(DA.pinKey(c.id, 'SDA'));
+        const cScl = bus.nl.pinToNet.get(DA.pinKey(c.id, 'SCL'));
+        if (bus.sdaNets.has(cSda) && bus.sclNets.has(cScl)) found.push(c);
       }
       return found;
     }
 
     // I2C tarayıcı (Wire.h) için SDA/SCL hattındaki tüm I2C cihazlarını bul
     findAllI2CDevices(circuit, boardId) {
+      const bus = this._getBoardI2CNets(circuit, boardId);
+      if (!bus) return [];
       const catalog = DA.CATALOG || {};
-      const board = circuit.components.find(c => c.id === boardId);
-      if (!board) return [];
-      const bDef = catalog[board.type];
-      if (!bDef || !bDef.mcuSpec || !bDef.mcuSpec.i2c) return [];
-      const nl = this.state.netlist;
-      if (!nl) return [];
-      const sdaNet = nl.pinToNet.get(DA.pinKey(boardId, bDef.mcuSpec.i2c.sda));
-      const sclNet = nl.pinToNet.get(DA.pinKey(boardId, bDef.mcuSpec.i2c.scl));
-      if (!sdaNet || !sclNet) return [];
-
       const i2cKinds = new Set(['lcd_i2c', 'oled_ssd1306', 'i2c_sensor']);
       const found = [];
       for (const c of circuit.components) {
         const def = catalog[c.type];
         if (!def || !i2cKinds.has(def.simKind)) continue;
-        const cSda = nl.pinToNet.get(DA.pinKey(c.id, 'SDA'));
-        const cScl = nl.pinToNet.get(DA.pinKey(c.id, 'SCL'));
-        if (cSda === sdaNet && cScl === sclNet) found.push(c);
+        const cSda = bus.nl.pinToNet.get(DA.pinKey(c.id, 'SDA'));
+        const cScl = bus.nl.pinToNet.get(DA.pinKey(c.id, 'SCL'));
+        if (bus.sdaNets.has(cSda) && bus.sclNets.has(cScl)) found.push(c);
       }
       return found;
     }
 
-    // shiftOut() çağrısında bağlı 74HC595 kaydırma yazmacına baytı yükle
-    onShiftOutByte(circuit, boardId, dataPinId, byteVal) {
+    // shiftOut() çağrısında bağlı 74HC595 kaydırma yazmacına (ve Q7S->DS zincirine) baytı yükle
+    onShiftOutByte(circuit, boardId, dataPinId, byteVal, clockPinId) {
+      const nl = this.state.netlist;
+      if (!nl) return;
       const dev = this.findDeviceOnPin(circuit, boardId, dataPinId, 'ic_74hc595', 'DS');
       if (!dev) return;
-      const prev = this.state.components[dev.id] || { shiftReg: 0, latchReg: 0 };
-      this.state.components[dev.id] = Object.assign({}, prev, { shiftReg: byteVal & 0xff });
+      const clkNet = clockPinId ? nl.pinToNet.get(DA.pinKey(boardId, clockPinId)) : null;
+      const checkClock = (sr) => {
+        if (!clkNet) return true;
+        const shcpNet = nl.pinToNet.get(DA.pinKey(sr.id, 'SHCP'));
+        return !shcpNet || shcpNet === clkNet;
+      };
+      if (!checkClock(dev)) return;
+      const catalog = DA.CATALOG || {};
+      const visited = new Set();
+      let cur = dev;
+      let incoming = byteVal & 0xff;
+      while (cur && !visited.has(cur.id)) {
+        visited.add(cur.id);
+        const vMrNet = nl.pinToNet.get(DA.pinKey(cur.id, 'MR'));
+        const vMr = vMrNet != null ? this.state.netVoltages[vMrNet] : null;
+        const prev = this.state.components[cur.id] || { shiftReg: 0, latchReg: 0 };
+        const shiftedOut = (prev.shiftReg || 0) & 0xff;
+        const nextShift = (vMr != null && vMr < 0.8) ? 0 : (incoming & 0xff);
+        this.state.components[cur.id] = Object.assign({}, prev, { shiftReg: nextShift });
+        // Q7S çıkışından bir sonraki 74HC595 DS girişine zincir aktarımı
+        const q7sNetId = nl.pinToNet.get(DA.pinKey(cur.id, 'Q7S'));
+        let nextDev = null;
+        if (q7sNetId) {
+          const q7sNet = nl.netById.get(q7sNetId);
+          if (q7sNet) {
+            for (const m of q7sNet.members) {
+              if (m.compId === cur.id || m.pinId !== 'DS') continue;
+              const cand = circuit.components.find(c => c.id === m.compId);
+              const def = cand && catalog[cand.type];
+              if (def && def.simKind === 'ic_74hc595' && checkClock(cand)) {
+                nextDev = cand;
+                break;
+              }
+            }
+          }
+        }
+        incoming = shiftedOut;
+        cur = nextDev;
+      }
     }
 
-    // digitalWrite(HIGH) yükselen kenarında 74HC595 STCP latch veya A4988 STEP tetikle
+    // digitalWrite(HIGH) yükselen kenarında tüm bağlı 74HC595 STCP latch veya A4988 STEP tetikle
     onPinRisingEdge(circuit, boardId, pinId) {
-      const sr = this.findDeviceOnPin(circuit, boardId, pinId, 'ic_74hc595', 'STCP');
-      if (sr) {
-        const prev = this.state.components[sr.id] || { shiftReg: 0, latchReg: 0 };
-        this.state.components[sr.id] = Object.assign({}, prev, { latchReg: prev.shiftReg });
+      const srs = this.findAllDevicesOnPin(circuit, boardId, pinId, 'ic_74hc595', 'STCP');
+      if (srs.length > 0) {
+        for (const sr of srs) {
+          const prev = this.state.components[sr.id] || { shiftReg: 0, latchReg: 0 };
+          this.state.components[sr.id] = Object.assign({}, prev, { latchReg: prev.shiftReg });
+        }
         this.step(circuit, 0);
       }
-      const drv = this.findDeviceOnPin(circuit, boardId, pinId, 'a4988', 'STEP');
-      if (drv) {
+      const drvs = this.findAllDevicesOnPin(circuit, boardId, pinId, 'a4988', 'STEP');
+      for (const drv of drvs) {
         this.step(circuit, 0);
         const nl = this.state.netlist;
         const getV = (pid) => {
@@ -177,20 +267,32 @@
         const vSlp = getV('SLP');
         const vMot = getV('VMOT');
         const enabled = (vEn == null || vEn < 2.0) && (vSlp == null || vSlp > 0.8) && (vMot == null || vMot >= 2.0);
-        if (!enabled) return;
+        if (!enabled) continue;
+        const ms1 = (getV('MS1') || 0) > 2.0 ? 1 : 0;
+        const ms2 = (getV('MS2') || 0) > 2.0 ? 1 : 0;
+        const ms3 = (getV('MS3') || 0) > 2.0 ? 1 : 0;
+        let div = 1;
+        if (ms1 && ms2 && ms3) div = 16;
+        else if (ms1 && ms2) div = 8;
+        else if (ms2) div = 4;
+        else if (ms1) div = 2;
         const vDir = getV('DIR') || 0;
-        const stepDeg = vDir > 2.0 ? 1.8 : -1.8;
-        // A4988'in 1A/2A pinine bağlı NEMA17 motorunu bul ve döndür
-        const n1a = nl && nl.pinToNet.get(DA.pinKey(drv.id, '1A'));
-        if (n1a) {
-          const net = nl.netById.get(n1a);
-          if (net) {
-            for (const m of net.members) {
-              const mc = circuit.components.find(c => c.id === m.compId);
-              if (mc && DA.CATALOG[mc.type] && DA.CATALOG[mc.type].simKind === 'stepper') {
-                const prev = this.state.components[mc.id] || { angle: 0 };
-                this.state.components[mc.id] = { angle: ((prev.angle || 0) + stepDeg + 360) % 360 };
-              }
+        const stepDeg = (vDir > 2.0 ? 1.8 : -1.8) / div;
+        // A4988'in 1A/1B/2A/2B pinlerine bağlı NEMA17 motorunu bul ve döndür
+        const seenMotors = new Set();
+        for (const coilPin of ['1A', '1B', '2A', '2B']) {
+          const nCoil = nl && nl.pinToNet.get(DA.pinKey(drv.id, coilPin));
+          if (!nCoil) continue;
+          const net = nl.netById.get(nCoil);
+          if (!net) continue;
+          for (const m of net.members) {
+            if (seenMotors.has(m.compId)) continue;
+            const mc = circuit.components.find(c => c.id === m.compId);
+            if (mc && DA.CATALOG[mc.type] && DA.CATALOG[mc.type].simKind === 'stepper') {
+              seenMotors.add(mc.id);
+              const prev = this.state.components[mc.id] || { angle: 0 };
+              const nextAngle = Math.round((((prev.angle || 0) + stepDeg + 360) % 360) * 10000) / 10000;
+              this.state.components[mc.id] = { angle: nextAngle === 360 ? 0 : nextAngle };
             }
           }
         }
@@ -284,11 +386,11 @@
             if (ps.toneFreq > 0) {
               vOut = vLogic * 0.5;
               netTone[netId] = ps.toneFreq;
-              netPwm[netId] = { duty: 0.5, freq: ps.toneFreq };
+              netPwm[netId] = { duty: 0.5, freq: ps.toneFreq, vHigh: vLogic };
             } else if (ps.pwm > 0) {
               const duty = DA.clamp(ps.pwm / 255, 0, 1);
               vOut = vLogic * duty;
-              netPwm[netId] = { duty, freq: 490 };
+              netPwm[netId] = { duty, freq: 490, vHigh: vLogic };
             } else {
               vOut = ps.value ? vLogic : 0;
             }
@@ -316,180 +418,191 @@
         }
       }
 
-      // Aktif sensör çıkışları & gerilim regülatörleri (ilk pas)
-      const getNetV = (compId, pinId) => {
+      // Aktif sensör ve modül çıkışları (regülatörler doğrudan SPICE MNA içinde çözülür)
+      const getNetV = (compId, pinId, allowCached) => {
         const nid = nl.pinToNet.get(DA.pinKey(compId, pinId));
-        return nid != null ? netV[nid] : null;
+        if (nid == null) return null;
+        if (netV[nid] != null) return netV[nid];
+        if (allowCached && this.spice && this.spice.lastNetV && this.spice.lastNetV[nid] != null) {
+          return this.spice.lastNetV[nid];
+        }
+        return null;
       };
-      const isPowered = (compId, vccPin, gndPin) => {
-        const v1 = getNetV(compId, vccPin || 'VCC');
-        const v0 = getNetV(compId, gndPin || 'GND');
+      const isPowered = (compId, vccPin, gndPin, allowCached) => {
+        const v1 = getNetV(compId, vccPin || 'VCC', allowCached);
+        const v0 = getNetV(compId, gndPin || 'GND', allowCached);
         return v1 != null && v0 != null && (v1 - v0) >= 2.4;
       };
 
-      for (const c of comps) {
-        const def = catalog[c.type];
-        if (!def) continue;
-        if (def.simKind === 'regulator') {
-          const vIn = getNetV(c.id, 'IN');
-          const vGnd = getNetV(c.id, 'GND');
-          const outNet = nl.pinToNet.get(DA.pinKey(c.id, 'OUT'));
-          if (vIn != null && vGnd != null && vIn - vGnd >= (def.regVoltage + 0.8) && outNet && fixedV[outNet] == null) {
-            fixedV[outNet] = def.regVoltage;
-            netV[outNet] = def.regVoltage;
+      const evalActiveModules = (allowCached) => {
+        let added = 0;
+        const setFixed = (nid, val) => {
+          if (nid && fixedV[nid] == null) {
+            fixedV[nid] = val;
+            netV[nid] = val;
+            added++;
           }
-        } else if (def.simKind === 'analog_module') {
-          if (isPowered(c.id, 'VCC', 'GND')) {
-            const vcc = getNetV(c.id, 'VCC');
-            const lvl = (c.props && c.props.level != null) ? Number(c.props.level) : 30;
-            const aoNet = nl.pinToNet.get(DA.pinKey(c.id, 'AO'));
-            const doNet = nl.pinToNet.get(DA.pinKey(c.id, 'DO'));
-            const vAo = c.type === 'lm35_temp' ? DA.clamp(lvl * 0.01, 0, vcc) : vcc * DA.clamp(lvl / 100, 0, 1);
-            if (aoNet && fixedV[aoNet] == null) { fixedV[aoNet] = vAo; netV[aoNet] = vAo; }
-            if (doNet && fixedV[doNet] == null) { fixedV[doNet] = lvl >= 50 ? vcc : 0; netV[doNet] = fixedV[doNet]; }
-          }
-        } else if (def.simKind === 'digital_sensor') {
-          if (isPowered(c.id, 'VCC', 'GND')) {
-            const outNet = nl.pinToNet.get(DA.pinKey(c.id, 'OUT'));
-            const trig = !!(c.props && c.props.triggered);
-            if (outNet && fixedV[outNet] == null) {
-              fixedV[outNet] = trig ? 3.3 : 0;
-              netV[outNet] = fixedV[outNet];
+        };
+        for (const c of comps) {
+          const def = catalog[c.type];
+          if (!def) continue;
+          if (def.simKind === 'analog_module') {
+            if (isPowered(c.id, 'VCC', 'GND', allowCached)) {
+              const vcc = getNetV(c.id, 'VCC', allowCached);
+              const lvl = (c.props && c.props.level != null) ? Number(c.props.level) : 30;
+              const aoNet = nl.pinToNet.get(DA.pinKey(c.id, 'AO'));
+              const doNet = nl.pinToNet.get(DA.pinKey(c.id, 'DO'));
+              const vAo = c.type === 'lm35_temp' ? DA.clamp(lvl * 0.01, 0, vcc) : vcc * DA.clamp(lvl / 100, 0, 1);
+              setFixed(aoNet, vAo);
+              setFixed(doNet, lvl >= 50 ? vcc : 0);
             }
-          }
-        } else if (def.simKind === 'joystick') {
-          if (isPowered(c.id, 'VCC', 'GND')) {
-            const vcc = getNetV(c.id, 'VCC');
-            const xNet = nl.pinToNet.get(DA.pinKey(c.id, 'VRX'));
-            const yNet = nl.pinToNet.get(DA.pinKey(c.id, 'VRY'));
-            const swNet = nl.pinToNet.get(DA.pinKey(c.id, 'SW'));
-            if (xNet && fixedV[xNet] == null) { fixedV[xNet] = vcc * ((c.props ? c.props.xVal : 50) / 100); netV[xNet] = fixedV[xNet]; }
-            if (yNet && fixedV[yNet] == null) { fixedV[yNet] = vcc * ((c.props ? c.props.yVal : 50) / 100); netV[yNet] = fixedV[yNet]; }
-            if (swNet && c.props && c.props.pressed && fixedV[swNet] == null) { fixedV[swNet] = 0; netV[swNet] = 0; }
-          }
-        } else if (def.simKind === 'rotary_encoder') {
-          const vcc = isPowered(c.id, 'VCC', 'GND') ? getNetV(c.id, 'VCC') : 5;
-          const nClk = nl.pinToNet.get(DA.pinKey(c.id, 'CLK'));
-          const nDt = nl.pinToNet.get(DA.pinKey(c.id, 'DT'));
-          const nSw = nl.pinToNet.get(DA.pinKey(c.id, 'SW'));
-          if (nClk && fixedV[nClk] == null) { fixedV[nClk] = (c.props && c.props.clkHigh) ? vcc : 0; netV[nClk] = fixedV[nClk]; }
-          if (nDt && fixedV[nDt] == null) { fixedV[nDt] = (c.props && c.props.dtHigh) ? vcc : 0; netV[nDt] = fixedV[nDt]; }
-          if (nSw && c.props && c.props.swPressed && fixedV[nSw] == null) { fixedV[nSw] = 0; netV[nSw] = 0; }
-        } else if (def.simKind === 'ic_555') {
-          if (isPowered(c.id, 'VCC', 'GND')) {
-            const vcc = getNetV(c.id, 'VCC');
-            const rstV = getNetV(c.id, 'RST');
-            const resetLow = rstV != null && rstV < 0.8;
-            const freq = Math.max(0.2, Number((c.props && c.props.freqHz) || 2));
-            const periodMs = 1000 / freq;
-            const outHigh = !resetLow && ((this.simTimeMs % periodMs) < (periodMs * 0.5));
+          } else if (def.simKind === 'digital_sensor') {
+            if (isPowered(c.id, 'VCC', 'GND', allowCached)) {
+              const outNet = nl.pinToNet.get(DA.pinKey(c.id, 'OUT'));
+              const trig = !!(c.props && c.props.triggered);
+              setFixed(outNet, trig ? 3.3 : 0);
+            }
+          } else if (def.simKind === 'joystick') {
+            if (isPowered(c.id, 'VCC', 'GND', allowCached)) {
+              const vcc = getNetV(c.id, 'VCC', allowCached);
+              const xNet = nl.pinToNet.get(DA.pinKey(c.id, 'VRX'));
+              const yNet = nl.pinToNet.get(DA.pinKey(c.id, 'VRY'));
+              const swNet = nl.pinToNet.get(DA.pinKey(c.id, 'SW'));
+              setFixed(xNet, vcc * ((c.props ? c.props.xVal : 50) / 100));
+              setFixed(yNet, vcc * ((c.props ? c.props.yVal : 50) / 100));
+              if (c.props && c.props.pressed) setFixed(swNet, 0);
+            }
+          } else if (def.simKind === 'rotary_encoder') {
+            const vcc = isPowered(c.id, 'VCC', 'GND', allowCached) ? getNetV(c.id, 'VCC', allowCached) : 5;
+            const nClk = nl.pinToNet.get(DA.pinKey(c.id, 'CLK'));
+            const nDt = nl.pinToNet.get(DA.pinKey(c.id, 'DT'));
+            const nSw = nl.pinToNet.get(DA.pinKey(c.id, 'SW'));
+            setFixed(nClk, (c.props && c.props.clkHigh) ? vcc : 0);
+            setFixed(nDt, (c.props && c.props.dtHigh) ? vcc : 0);
+            if (c.props && c.props.swPressed) setFixed(nSw, 0);
+          } else if (def.simKind === 'ic_555') {
+            if (isPowered(c.id, 'VCC', 'GND', allowCached)) {
+              const vcc = getNetV(c.id, 'VCC', allowCached);
+              const rstV = getNetV(c.id, 'RST', allowCached);
+              const resetLow = rstV != null && rstV < 0.8;
+              const freq = Math.max(0.2, Number((c.props && c.props.freqHz) || 2));
+              const periodMs = 1000 / freq;
+              const outHigh = !resetLow && ((this.simTimeMs % periodMs) < (periodMs * 0.5));
+              const nOut = nl.pinToNet.get(DA.pinKey(c.id, 'OUT'));
+              setFixed(nOut, outHigh ? Math.max(0, vcc - 1.1) : 0);
+              this.state.components[c.id] = { outHigh, freq };
+            } else {
+              this.state.components[c.id] = { outHigh: false, freq: 0 };
+            }
+          } else if (def.simKind === 'signal_generator') {
+            const freq = Math.max(0.1, Number((c.props && c.props.freqHz) || 2));
+            const amp = Number((c.props && c.props.ampV != null) ? c.props.ampV : 2.5);
+            const offset = Number((c.props && c.props.offsetV != null) ? c.props.offsetV : 2.5);
+            const wave = (c.props && c.props.waveform) || 'sine';
+            const phase = ((this.simTimeMs / 1000) * freq) % 1;
+            let norm = 0;
+            if (wave === 'square') norm = phase < 0.5 ? 1 : -1;
+            else if (wave === 'triangle') norm = phase < 0.25 ? (phase * 4) : (phase < 0.75 ? (2 - phase * 4) : (phase * 4 - 4));
+            else norm = Math.sin(2 * Math.PI * phase);
+            const vOut = offset + amp * norm;
             const nOut = nl.pinToNet.get(DA.pinKey(c.id, 'OUT'));
-            if (nOut && fixedV[nOut] == null) {
-              fixedV[nOut] = outHigh ? Math.max(0, vcc - 1.1) : 0;
-              netV[nOut] = fixedV[nOut];
-            }
-            this.state.components[c.id] = { outHigh, freq };
-          } else {
-            this.state.components[c.id] = { outHigh: false, freq: 0 };
-          }
-        } else if (def.simKind === 'signal_generator') {
-          const freq = Math.max(0.1, Number((c.props && c.props.freqHz) || 2));
-          const amp = Number((c.props && c.props.ampV != null) ? c.props.ampV : 2.5);
-          const offset = Number((c.props && c.props.offsetV != null) ? c.props.offsetV : 2.5);
-          const wave = (c.props && c.props.waveform) || 'sine';
-          const phase = ((this.simTimeMs / 1000) * freq) % 1;
-          let norm = 0;
-          if (wave === 'square') norm = phase < 0.5 ? 1 : -1;
-          else if (wave === 'triangle') norm = phase < 0.25 ? (phase * 4) : (phase < 0.75 ? (2 - phase * 4) : (phase * 4 - 4));
-          else norm = Math.sin(2 * Math.PI * phase);
-          const vOut = offset + amp * norm;
-          const nOut = nl.pinToNet.get(DA.pinKey(c.id, 'OUT'));
-          if (nOut && fixedV[nOut] == null) {
-            fixedV[nOut] = vOut;
-            netV[nOut] = vOut;
-          }
-          this.state.components[c.id] = { voltage: vOut, freq, wave };
-        } else if (def.simKind === 'ic_74hc595') {
-          if (isPowered(c.id, 'VCC', 'GND')) {
-            const vcc = getNetV(c.id, 'VCC');
-            const vOe = getNetV(c.id, 'OE');
-            const enabled = vOe == null || vOe < 2.0;
-            const prev = this.state.components[c.id] || { shiftReg: 0, latchReg: 0 };
-            const reg = prev.latchReg || 0;
-            if (enabled) {
-              for (let b = 0; b < 8; b++) {
-                const nQ = nl.pinToNet.get(DA.pinKey(c.id, 'Q' + b));
-                if (nQ && fixedV[nQ] == null) {
-                  fixedV[nQ] = (reg & (1 << b)) ? vcc : 0;
-                  netV[nQ] = fixedV[nQ];
+            setFixed(nOut, vOut);
+            this.state.components[c.id] = { voltage: vOut, freq, wave };
+          } else if (def.simKind === 'ic_74hc595') {
+            if (isPowered(c.id, 'VCC', 'GND', allowCached)) {
+              const vcc = getNetV(c.id, 'VCC', allowCached);
+              const vOe = getNetV(c.id, 'OE', allowCached);
+              const vMr = getNetV(c.id, 'MR', allowCached);
+              const enabled = vOe == null || vOe < 2.0;
+              const prev = this.state.components[c.id] || { shiftReg: 0, latchReg: 0 };
+              if (vMr != null && vMr < 0.8) {
+                this.state.components[c.id] = Object.assign({}, prev, { shiftReg: 0 });
+              }
+              const reg = prev.latchReg || 0;
+              if (enabled) {
+                for (let b = 0; b < 8; b++) {
+                  const nQ = nl.pinToNet.get(DA.pinKey(c.id, 'Q' + b));
+                  setFixed(nQ, (reg & (1 << b)) ? vcc : 0);
                 }
               }
             }
-          }
-        } else if (def.simKind === 'l298n') {
-          const vMot = getNetV(c.id, '12V');
-          const vGnd = getNetV(c.id, 'GND');
-          if (vMot != null && vGnd != null && (vMot - vGnd) >= 3.0) {
-            const v5Net = nl.pinToNet.get(DA.pinKey(c.id, '5V'));
-            if (v5Net && fixedV[v5Net] == null) { fixedV[v5Net] = 5; netV[v5Net] = 5; }
-            const driveChannel = (inA, inB, enPin, outA, outB) => {
-              const vA = getNetV(c.id, inA) || 0;
-              const vB = getNetV(c.id, inB) || 0;
-              const nEn = nl.pinToNet.get(DA.pinKey(c.id, enPin));
-              const enDuty = (nEn && netPwm[nEn]) ? netPwm[nEn].duty : ((getNetV(c.id, enPin) == null || getNetV(c.id, enPin) > 1.8) ? 1 : 0);
-              const nOA = nl.pinToNet.get(DA.pinKey(c.id, outA));
-              const nOB = nl.pinToNet.get(DA.pinKey(c.id, outB));
-              const vDrive = Math.max(0, vMot - 1.4) * enDuty;
-              if (nOA && fixedV[nOA] == null) { fixedV[nOA] = (vA > 1.8 && enDuty > 0) ? vDrive : 0; netV[nOA] = fixedV[nOA]; }
-              if (nOB && fixedV[nOB] == null) { fixedV[nOB] = (vB > 1.8 && enDuty > 0) ? vDrive : 0; netV[nOB] = fixedV[nOB]; }
-            };
-            driveChannel('IN1', 'IN2', 'ENA', 'OUT1', 'OUT2');
-            driveChannel('IN3', 'IN4', 'ENB', 'OUT3', 'OUT4');
+          } else if (def.simKind === 'l298n') {
+            const vMot = getNetV(c.id, '12V', allowCached);
+            const vGnd = getNetV(c.id, 'GND', allowCached);
+            if (vMot != null && vGnd != null && (vMot - vGnd) >= 3.0) {
+              const v5Net = nl.pinToNet.get(DA.pinKey(c.id, '5V'));
+              setFixed(v5Net, 5);
+              const driveChannel = (inA, inB, enPin, outA, outB) => {
+                const vA = getNetV(c.id, inA, allowCached) || 0;
+                const vB = getNetV(c.id, inB, allowCached) || 0;
+                const nEn = nl.pinToNet.get(DA.pinKey(c.id, enPin));
+                const vEn = getNetV(c.id, enPin, allowCached);
+                const enDuty = (nEn && netPwm[nEn]) ? netPwm[nEn].duty : ((vEn == null || vEn > 1.8) ? 1 : 0);
+                const nOA = nl.pinToNet.get(DA.pinKey(c.id, outA));
+                const nOB = nl.pinToNet.get(DA.pinKey(c.id, outB));
+                const vDrive = Math.max(0, vMot - 1.4) * enDuty;
+                setFixed(nOA, (vA > 1.8 && enDuty > 0) ? vDrive : 0);
+                setFixed(nOB, (vB > 1.8 && enDuty > 0) ? vDrive : 0);
+              };
+              driveChannel('IN1', 'IN2', 'ENA', 'OUT1', 'OUT2');
+              driveChannel('IN3', 'IN4', 'ENB', 'OUT3', 'OUT4');
+            }
           }
         }
-      }
-
-      // Pasif ve aktif dalları topla (direnç, pot, LDR, LED, diyot, motor, transistör)
-      const edges = []; // { a, b, g, vf, directed, compId, kind }
-      const addEdge = (compId, pA, pB, rOhms, opts) => {
-        const na = nl.pinToNet.get(DA.pinKey(compId, pA));
-        const nb = nl.pinToNet.get(DA.pinKey(compId, pB));
-        if (!na || !nb || na === nb) return;
-        edges.push(Object.assign({ a: na, b: nb, g: 1 / Math.max(0.5, rOhms), vf: 0, directed: false, compId }, opts || {}));
+        return added;
       };
 
-      for (const c of comps) {
-        const def = catalog[c.type];
-        if (!def) continue;
-        if (def.simKind === 'resistor') {
-          const rawR = c.props && c.props.ohms != null ? Number(c.props.ohms) : 220;
-          const r = Number.isFinite(rawR) ? Math.max(0.5, rawR) : 220;
-          addEdge(c.id, 'P1', 'P2', r, { kind: 'resistor' });
-        } else if (def.simKind === 'ldr') {
-          const rawLux = (c.props && c.props.lux != null) ? Number(c.props.lux) : 350;
-          const lux = Number.isFinite(rawLux) ? Math.max(0, rawLux) : 350;
-          const r = 400 + 100000 / (1 + Math.pow(lux / 35, 1.6));
-          addEdge(c.id, 'P1', 'P2', r, { kind: 'ldr' });
-        } else if (def.simKind === 'potentiometer') {
-          const frac = DA.clamp(((c.props && c.props.value != null) ? Number(c.props.value) : 50) / 100, 0.005, 0.995);
-          const rawPot = c.props && c.props.resistance != null ? Number(c.props.resistance) : 10000;
-          const totalR = Number.isFinite(rawPot) ? Math.max(1, rawPot) : 10000;
-          addEdge(c.id, 'L', 'SIG', totalR * frac, { kind: 'pot' });
-          addEdge(c.id, 'SIG', 'R', totalR * (1 - frac), { kind: 'pot' });
-        } else if (def.simKind === 'led') {
-          const colKey = (c.props && c.props.color) || 'red';
-          const vf = (DA.LED_COLORS[colKey] && DA.LED_COLORS[colKey].vf) || 2.0;
-          addEdge(c.id, 'A', 'K', 25, { vf, directed: true, kind: 'led' });
-        } else if (def.simKind === 'diode' || def.simKind === 'pc817') {
-          addEdge(c.id, 'A', 'K', def.simKind === 'pc817' ? 30 : 5, { vf: def.simKind === 'pc817' ? 1.2 : 0.7, directed: true, kind: 'diode' });
-        } else if (def.simKind === 'dc_motor') {
-          addEdge(c.id, 'P1', 'P2', 20, { kind: 'motor' });
-        } else if (def.simKind === 'npn') {
-          addEdge(c.id, 'B', 'E', 1000, { vf: 0.65, directed: true, kind: 'bjt_be' });
-        } else if (def.simKind === 'pnp') {
-          addEdge(c.id, 'E', 'B', 1000, { vf: 0.65, directed: true, kind: 'bjt_eb' });
+      evalActiveModules(true);
+
+      // Pasif ve aktif dalları topla (direnç, sigorta, pot, LDR, LED, diyot, motor, transistör)
+      const buildEdges = () => {
+        const list = [];
+        const addEdge = (compId, pA, pB, rOhms, opts) => {
+          const na = nl.pinToNet.get(DA.pinKey(compId, pA));
+          const nb = nl.pinToNet.get(DA.pinKey(compId, pB));
+          if (!na || !nb || na === nb) return;
+          list.push(Object.assign({ a: na, b: nb, g: 1 / Math.max(0.1, rOhms), vf: 0, directed: false, compId }, opts || {}));
+        };
+        for (const c of comps) {
+          const def = catalog[c.type];
+          if (!def) continue;
+          if (def.simKind === 'resistor') {
+            const rawR = c.props && c.props.ohms != null ? Number(c.props.ohms) : 220;
+            const r = Number.isFinite(rawR) ? Math.max(0.5, rawR) : 220;
+            addEdge(c.id, 'P1', 'P2', r, { kind: 'resistor' });
+          } else if (def.simKind === 'fuse') {
+            const stFuse = this.state.components[c.id];
+            if (!stFuse || !stFuse.blown) addEdge(c.id, 'P1', 'P2', 0.1, { kind: 'fuse' });
+          } else if (def.simKind === 'ldr') {
+            const rawLux = (c.props && c.props.lux != null) ? Number(c.props.lux) : 350;
+            const lux = Number.isFinite(rawLux) ? Math.max(0, rawLux) : 350;
+            const r = 400 + 100000 / (1 + Math.pow(lux / 35, 1.6));
+            addEdge(c.id, 'P1', 'P2', r, { kind: 'ldr' });
+          } else if (def.simKind === 'potentiometer') {
+            const frac = DA.clamp(((c.props && c.props.value != null) ? Number(c.props.value) : 50) / 100, 0.0001, 0.9999);
+            const rawPot = c.props && c.props.resistance != null ? Number(c.props.resistance) : 10000;
+            const totalR = Number.isFinite(rawPot) ? Math.max(1, rawPot) : 10000;
+            addEdge(c.id, 'L', 'SIG', totalR * frac, { kind: 'pot' });
+            addEdge(c.id, 'SIG', 'R', totalR * (1 - frac), { kind: 'pot' });
+          } else if (def.simKind === 'led') {
+            const colKey = (c.props && c.props.color) || 'red';
+            const vf = (DA.LED_COLORS[colKey] && DA.LED_COLORS[colKey].vf) || 2.0;
+            addEdge(c.id, 'A', 'K', 25, { vf, directed: true, kind: 'led' });
+          } else if (def.simKind === 'diode' || def.simKind === 'pc817') {
+            addEdge(c.id, 'A', 'K', def.simKind === 'pc817' ? 30 : 5, { vf: def.simKind === 'pc817' ? 1.2 : 0.7, directed: true, kind: 'diode' });
+          } else if (def.simKind === 'dc_motor') {
+            addEdge(c.id, 'P1', 'P2', 20, { kind: 'motor' });
+          } else if (def.simKind === 'buzzer_active' || def.simKind === 'buzzer_passive') {
+            addEdge(c.id, 'POS', 'NEG', def.simKind === 'buzzer_active' ? 200 : 1000, { kind: 'buzzer' });
+          } else if (def.simKind === 'npn') {
+            addEdge(c.id, 'B', 'E', 1000, { vf: 0.65, directed: true, kind: 'bjt_be' });
+          } else if (def.simKind === 'pnp') {
+            addEdge(c.id, 'E', 'B', 1000, { vf: 0.65, directed: true, kind: 'bjt_eb' });
+          }
         }
-      }
+        return list;
+      };
+      let edges = buildEdges();
 
       // Gerçek SPICE MNA + Newton-Raphson + Backward Euler Geçici Rejim Çözümü
       if (this.spice) {
@@ -500,19 +613,47 @@
           const v0 = n0 != null ? vMap[n0] : null;
           return v1 != null && v0 != null && (v1 - v0) >= 2.4;
         };
-        const mna = this.spice.solve({
-          circuit,
-          catalog,
-          nl,
-          fixedV,
-          weakPull,
-          edges,
-          dtMs,
-          simTimeMs: this.simTimeMs,
-          isPoweredFn: isPoweredWith
-        });
-        Object.assign(netV, mna.netV);
-        this.state.branchCurrents = mna.branchCurrents || {};
+        const runSpice = (stepDt) => {
+          const mna = this.spice.solve({
+            circuit,
+            catalog,
+            nl,
+            fixedV,
+            weakPull,
+            edges,
+            dtMs: stepDt,
+            simTimeMs: this.simTimeMs,
+            isPoweredFn: isPoweredWith
+          });
+          Object.assign(netV, mna.netV);
+          this.state.branchCurrents = mna.branchCurrents || {};
+        };
+        runSpice(dtMs);
+
+        // Diyot/direnç/regülatör üzerinden beslenen modüller (L298N, NE555, LM35, 74HC595) yeni uyandıysa 2. pas
+        if (evalActiveModules(false) > 0) {
+          runSpice(0);
+        }
+
+        // Sigorta (Fuse) aşırı akım kontrolü — eşiği aşarsa atar ve devreyi anında açar
+        let fuseBlew = false;
+        for (const c of comps) {
+          const def = catalog[c.type];
+          if (!def || def.simKind !== 'fuse') continue;
+          const ratingMa = Math.max(10, Number((c.props && c.props.ratingMa) || 500));
+          const prevFuse = this.state.components[c.id] || {};
+          let blown = !!prevFuse.blown;
+          const iMa = blown ? 0 : Math.abs((this.state.branchCurrents && this.state.branchCurrents[c.id]) || 0) * 1000;
+          if (!blown && iMa > ratingMa) {
+            blown = true;
+            fuseBlew = true;
+          }
+          this.state.components[c.id] = { blown, currentMa: blown ? 0 : iMa, ratingMa };
+        }
+        if (fuseBlew) {
+          edges = buildEdges();
+          runSpice(0);
+        }
       }
 
       // Seri direnç üzerinden PWM sinyalini ilet (ör. D9 -> 220Ω -> LED)
@@ -550,8 +691,26 @@
           let overcurrent = false;
           const pwmInfo = (nA && netPwm[nA]) || null;
           if (pwmInfo && vK != null && vK < 1.0 && pwmInfo.duty > 0.01) {
-            brightness = DA.clamp(pwmInfo.duty, 0, 1);
-            currentMa = brightness * 15;
+            const directShort = (fixedV[nA] != null && fixedV[nK] != null);
+            const vPeak = pwmInfo.vHigh || 5.0;
+            let rSer = 25;
+            if (!directShort) {
+              let rExt = 0;
+              for (const e of edges) {
+                if (e.kind === 'resistor' && (e.a === nA || e.b === nA || e.a === nK || e.b === nK)) {
+                  rExt += 1 / e.g;
+                }
+              }
+              rSer = 25 + (rExt > 0 ? rExt : 220);
+            }
+            const peakMa = Math.max(0, ((vPeak - vf) / rSer) * 1000);
+            currentMa = pwmInfo.duty * peakMa;
+            if (directShort && vPeak > vf + 0.5) {
+              overcurrent = true;
+              brightness = DA.clamp(pwmInfo.duty, 0.15, 1);
+            } else {
+              brightness = currentMa > 0.02 ? DA.clamp(pwmInfo.duty * Math.min(1, Math.sqrt(peakMa / 1.0)), 0.04, 1) : 0;
+            }
           } else if (vA != null && vK != null && (vA - vK) > vf * 0.8) {
             const vDrop = vA - vK;
             const directShort = (fixedV[nA] != null && fixedV[nK] != null);
@@ -618,6 +777,14 @@
             energized = activeLow ? (vIn < 1.2) : (vIn > 2.0);
           }
           this.state.components[c.id] = { energized, powered };
+        } else if (def.simKind === 'relay_2ch') {
+          const powered = isPowered(c.id, 'VCC', 'GND');
+          const vIn1 = getNetV(c.id, 'IN1');
+          const vIn2 = getNetV(c.id, 'IN2');
+          const activeLow = !!(c.props && c.props.activeLow);
+          const energized1 = !!(powered && vIn1 != null && (activeLow ? (vIn1 < 1.2) : (vIn1 > 2.0)));
+          const energized2 = !!(powered && vIn2 != null && (activeLow ? (vIn2 < 1.2) : (vIn2 > 2.0)));
+          this.state.components[c.id] = { energized1, energized2, powered };
         } else if (def.simKind === 'dc_motor') {
           const v1 = getNetV(c.id, 'P1');
           const v2 = getNetV(c.id, 'P2');
@@ -695,7 +862,7 @@
           const samples = (prev.samples || []).slice(-47);
           if (nCh && netPwm[nCh]) {
             const phase = (this.simTimeMs * 0.08) % 1;
-            samples.push(phase < netPwm[nCh].duty ? 5.0 : 0.0);
+            samples.push(phase < netPwm[nCh].duty ? (netPwm[nCh].vHigh || 5.0) : 0.0);
           } else {
             samples.push(diff);
           }

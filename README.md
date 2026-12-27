@@ -6,10 +6,10 @@ Tamamen çevrimdışı, kurulum ve derleme gerektirmeyen, Türkçe elektronik de
 - **Nasıl Açılır?** Tarayıcı ile [`devre-atolyesi/index.html`](devre-atolyesi/index.html) dosyasına çift tıklamanız yeterlidir (internet bağlantısı veya Node.js gerekmez).
 - **Dokümantasyon:**
   - Kullanım, mimari ve bileşen ekleme rehberi: [`devre-atolyesi/README.md`](devre-atolyesi/README.md)
-  - 72/72 test sonuçları, dürüst destek matrisi ve tarayıcı ekran görüntüleri: [`devre-atolyesi/DOGRULAMA.md`](devre-atolyesi/DOGRULAMA.md)
+  - 85/85 test sonuçları, dürüst destek matrisi ve tarayıcı ekran görüntüleri: [`devre-atolyesi/DOGRULAMA.md`](devre-atolyesi/DOGRULAMA.md)
   - Kart pinout doğrulama ve entegre kaynakları: [`devre-atolyesi/KAYNAKLAR.md`](devre-atolyesi/KAYNAKLAR.md)
 
-### 🧪 Otomatik Testler (72 / 72 Geçer)
+### 🧪 Otomatik Testler (85 / 85 Geçer)
 
 ```bash
 node devre-atolyesi/tests/run-tests.mjs

@@ -21,7 +21,8 @@ for (const f of [
   'js/virtual-peripherals.js',
   'js/mcu-runtime.js',
   'js/storage.js',
-  'js/examples.js'
+  'js/examples.js',
+  'js/editor.js'
 ]) {
   require(path.join(rootDir, f));
 }
@@ -1585,6 +1586,737 @@ test('JSON İçe Aktarma Güvenliği: eksik props veya NaN koordinatları temizl
   const parsed = DA.virtualNet.parseUrl('192.168.4.1/test?x=100%');
   assert.equal(parsed.host, '192.168.4.1');
   assert.equal(parsed.params.x, '100%');
+});
+
+console.log('\n=== 12. Gelişmiş Proje QA Düzeltmeleri & Akıllı Kod Girintileme ===');
+
+test('Editör Akıllı Girintileme (DA.computeAutoIndent): blok, case, satır koruma ve {} açılımı', () => {
+  // 1) '{' sonrası +2 boşluk
+  let r = DA.computeAutoIndent('void setup() {', 14, 14);
+  assert.equal(r.insert, '\n  ');
+  assert.equal(r.cursorPos, 17);
+
+  // 2) Girintili satırda mevcut girintiyi koru
+  const src2 = 'void setup() {\n  int x = 1;';
+  r = DA.computeAutoIndent(src2, src2.length, src2.length);
+  assert.equal(r.insert, '\n  ');
+
+  // 3) 'case 1:' sonrası +2 boşluk
+  const src3 = '  switch (m) {\n    case 1:';
+  r = DA.computeAutoIndent(src3, src3.length, src3.length);
+  assert.equal(r.insert, '\n      ');
+
+  // 4) '{|}' arasına Enter -> 3 satır açılımı ve imleç ortada
+  const src4 = '  if (ok) {}';
+  r = DA.computeAutoIndent(src4, 11, 11);
+  assert.equal(r.insert, '\n    \n  ');
+  assert.equal(r.cursorPos, 16);
+});
+
+test('FreeRTOS: struct xQueueReceive(&msg) ve işbirlikçi bloklama (xSemaphoreTake / xQueueReceive)', () => {
+  const sim = new DA.CircuitSimulator();
+  const circuit = {
+    components: [{ id: 'e1', type: 'esp32_devkit', x: 0, y: 0, rotation: 0, props: { usbPowered: true } }],
+    wires: []
+  };
+  sim.reset(circuit);
+  let serial = '';
+  const errors = [];
+  const vm = new DA.McuVM({
+    boardId: 'e1', boardType: 'esp32_devkit', simulator: sim, getCircuit: () => circuit,
+    onSerial: (t) => { serial += (typeof t === 'string' ? t : t.text); }, onError: (e) => errors.push(e)
+  });
+  assert.equal(vm.start(`
+    struct SensorMsg { int id; float temp; };
+    QueueHandle_t q;
+    SemaphoreHandle_t mtx;
+    void producer(void* pv) {
+      delay(20);
+      SensorMsg m; m.id = 7; m.temp = 24.5;
+      xQueueSend(q, &m, 100);
+      xSemaphoreGive(mtx);
+      vTaskDelay(500);
+    }
+    void consumer(void* pv) {
+      SensorMsg rx; rx.id = 0; rx.temp = 0.0;
+      if (xQueueReceive(q, &rx, 100) == pdTRUE) {
+        Serial.print("RX="); Serial.print(rx.id); Serial.print(":"); Serial.println(rx.temp, 1);
+      }
+      if (xSemaphoreTake(mtx, 100) == pdTRUE) {
+        Serial.println("MTX_OK");
+      }
+      vTaskDelay(500);
+    }
+    void setup() {
+      Serial.begin(115200);
+      q = xQueueCreate(4, sizeof(SensorMsg));
+      mtx = xSemaphoreCreateBinary();
+      xTaskCreate(consumer, "cons", 2048, NULL, 1, NULL);
+      xTaskCreate(producer, "prod", 2048, NULL, 1, NULL);
+    }
+    void loop() { delay(100); }
+  `), true);
+  for (let i = 0; i < 8; i++) { vm.tick(20); sim.step(circuit, 20); }
+  assert.equal(errors.length, 0, 'Hata: ' + JSON.stringify(errors));
+  assert.ok(serial.includes('RX=7:24.5'), 'Struct kuyruk aktarımı çalışmalı: ' + serial);
+  assert.ok(serial.includes('MTX_OK'), 'Bloklu semafor beklemesi uyanmalı: ' + serial);
+});
+
+test('Ondalıklı bölme (float/float), EEPROM.put/get (struct/float) ve static yerel değişkenler', () => {
+  const r = runSketchOnUno(`
+    struct Calib { int offset; float gain; };
+    int counter() {
+      static int c = 0;
+      c++;
+      return c;
+    }
+    void setup() {
+      Serial.begin(9600);
+      float a = 5.0;
+      float b = 2.0;
+      float div = a / b;
+      Calib w; w.offset = 42; w.gain = 1.75;
+      EEPROM.put(0, w);
+      Calib rd; rd.offset = 0; rd.gain = 0.0;
+      EEPROM.get(0, rd);
+      float fv = 3.25;
+      EEPROM.put(20, fv);
+      float fr = 0.0;
+      EEPROM.get(20, fr);
+      Serial.print(div, 1); Serial.print("|");
+      Serial.print(rd.offset); Serial.print(","); Serial.print(rd.gain, 2); Serial.print("|");
+      Serial.print(fr, 2); Serial.print("|");
+      Serial.print(counter()); Serial.print(","); Serial.print(counter());
+    }
+    void loop() { delay(100); }
+  `, [50, 50]);
+  assert.equal(r.errors.length, 0, 'Hata: ' + JSON.stringify(r.errors));
+  assert.ok(r.serial.includes('2.5|42,1.75|3.25|1,2'), 'Beklenen çıktı yok: ' + r.serial);
+});
+
+test('Önişlemci (#ifdef/#elif/#else/#undef), IRAM_ATTR/PROGMEM, enum class, typedef struct, virtual ~Dtor ve sınıf dışı metot', () => {
+  const r = runSketchOnUno(`
+    #define MODE 2
+    #define FLAG_A
+    #ifdef FLAG_A
+    const int kA = 10;
+    #else
+    const int kA = 99;
+    #endif
+    #undef FLAG_A
+    #ifndef FLAG_A
+    const int kB = 20;
+    #endif
+    #if MODE == 1
+    const int kM = 1;
+    #elif MODE == 2
+    const int kM = 2;
+    #else
+    const int kM = 3;
+    #endif
+
+    typedef struct { int x; int y; } Vec2;
+    enum class State { IDLE, RUN };
+    const int LUT[2] PROGMEM = { 3, 4 };
+    void IRAM_ATTR dummyIsr() {}
+
+    class Counter {
+      public:
+        int v;
+        Counter(int n) : v(n) {}
+        virtual ~Counter() {}
+        int scaled(int k);
+    };
+    int Counter::scaled(int k) { return v * k; }
+
+    void setup() {
+      Serial.begin(9600);
+      Vec2 p; p.x = 5; p.y = 6;
+      State s = State::RUN;
+      Counter c(7);
+      Serial.print(kA + kB + kM); Serial.print("|");
+      Serial.print(p.x + p.y); Serial.print("|");
+      Serial.print(s == State::RUN ? 1 : 0); Serial.print("|");
+      Serial.print(LUT[1]); Serial.print("|");
+      Serial.print(c.scaled(3));
+    }
+    void loop() { delay(100); }
+  `, [50, 50]);
+  assert.equal(r.errors.length, 0, 'Hata: ' + JSON.stringify(r.errors));
+  assert.ok(r.serial.includes('32|11|1|4|21'), 'Beklenen çıktı yok: ' + r.serial);
+});
+
+test('İleri C++: referans (int&), overload, template<T,N>, Base::method(), range-for, virgül ifadesi ve lambda/metot throw', () => {
+  const r = runSketchOnUno(`
+    void bump(int& v, int delta) { v += delta; }
+    int calc(int a) { return a * 2; }
+    int calc(int a, int b) { return a + b; }
+    template<typename T, int N>
+    class FixedArr {
+      public:
+        int size() { return N; }
+    };
+    class Base {
+      public:
+        int x;
+        Base(int v) : x(v) {}
+        int get() { return x + 10; }
+    };
+    class Child : public Base {
+      public:
+        Child(int v) : Base(v) {}
+        int get() { return Base::get() + 5; }
+        void boom() { throw "CERR"; }
+    };
+    void setup() {
+      Serial.begin(9600);
+      int n = 4; bump(n, 6);
+      FixedArr<int, 5> fa;
+      Child ch(3);
+      int arr[3] = { 2, 4, 6 };
+      int sum = 0;
+      for (int el : arr) { sum += el; }
+      int pairSum = 0;
+      for (int i = 0, j = 10; i < 3; i++, j--) { pairSum += (i + j); }
+      String caught = "";
+      try { ch.boom(); } catch (String e) { caught = e; }
+      auto lam = [](int k) { if (k < 0) throw "LERR"; return k; };
+      String caught2 = "";
+      try { lam(-1); } catch (String e) { caught2 = e; }
+      Serial.print(n); Serial.print("|");
+      Serial.print(calc(5)); Serial.print(","); Serial.print(calc(3, 4)); Serial.print("|");
+      Serial.print(fa.size()); Serial.print("|");
+      Serial.print(ch.get()); Serial.print("|");
+      Serial.print(sum); Serial.print("|");
+      Serial.print(pairSum); Serial.print("|");
+      Serial.print(caught); Serial.print(","); Serial.print(caught2);
+    }
+    void loop() { delay(100); }
+  `, [50, 50]);
+  assert.equal(r.errors.length, 0, 'Hata: ' + JSON.stringify(r.errors));
+  assert.ok(r.serial.includes('10|10,7|5|18|12|30|CERR,LERR'), 'Beklenen çıktı yok: ' + r.serial);
+});
+
+test('char / char[] yazdırma, Serial.printf, snprintf, F(), bitWrite, String.remove/setCharAt ve SoftwareSerial izolasyonu', () => {
+  const r = runSketchOnUno(`
+    #include <SoftwareSerial.h>
+    SoftwareSerial bt(10, 11);
+    struct Wrap { String s; };
+    void setup() {
+      Serial.begin(9600);
+      bt.begin(9600);
+      char c = 'A';
+      char buf[16];
+      snprintf(buf, 16, "V=%d,%.1f", 7, 2.5);
+      int bits = 0;
+      bitSet(bits, 2);
+      bitWrite(bits, 0, 1);
+      bitClear(bits, 2);
+      String s = "HelloWorld";
+      s.remove(5, 5);
+      s.setCharAt(0, 'J');
+      Wrap w; w.s = "  ok  ";
+      w.s.trim();
+      Serial.print(F("CH=")); Serial.print(c); Serial.print("|");
+      Serial.print(buf); Serial.print("|");
+      Serial.printf("B=%d|%s|%s|BT=%d", bits, s, w.s, bt.available());
+    }
+    void loop() { delay(100); }
+  `, [50, 50]);
+  assert.equal(r.errors.length, 0, 'Hata: ' + JSON.stringify(r.errors));
+  assert.ok(r.serial.includes('CH=A|V=7,2.5|B=1|Jello|ok|BT=0'), 'Beklenen çıktı yok: ' + r.serial);
+});
+
+test('Kart/Çevre Birimi Düzeltmeleri: Pico GP25, çoklu DS18B20, MPU6050.getMotion6, Wire.begin(sda,scl), TM1637 negatif, SD CS, HC-SR04 güç ve relay_2ch', () => {
+  // 1) Raspberry Pi Pico LED_BUILTIN (GP25)
+  const simP = new DA.CircuitSimulator();
+  const cPico = {
+    components: [{ id: 'p1', type: 'rpi_pico', x: 0, y: 0, rotation: 0, props: { usbPowered: true } }],
+    wires: []
+  };
+  simP.reset(cPico);
+  const vmP = new DA.McuVM({ boardId: 'p1', boardType: 'rpi_pico', simulator: simP, getCircuit: () => cPico });
+  assert.equal(vmP.start('void setup(){ pinMode(LED_BUILTIN, OUTPUT); digitalWrite(LED_BUILTIN, HIGH); } void loop(){ delay(100); }'), true);
+  vmP.tick(50); simP.step(cPico, 50);
+  assert.equal(simP.state.boards.p1.builtinLed, true, 'Raspberry Pi Pico LED_BUILTIN (GP25) yanmalı');
+
+  // 2) Çoklu DS18B20 + MPU6050.getMotion6 + TM1637 negatif + SD yanlış CS + HC-SR04 güçsüz + relay_2ch
+  const sim = new DA.CircuitSimulator();
+  const circuit = {
+    components: [
+      { id: 'u1', type: 'arduino_uno', x: 0, y: 0, rotation: 0, props: { usbPowered: true } },
+      { id: 'ds1', type: 'ds18b20', x: 250, y: 0, rotation: 0, props: { temperature: 22.5 } },
+      { id: 'ds2', type: 'ds18b20', x: 250, y: 80, rotation: 0, props: { temperature: 31.0 } },
+      { id: 'mpu', type: 'mpu6050', x: 250, y: 160, rotation: 0, props: { pitch: 15, roll: -10 } },
+      { id: 'tm', type: 'tm1637_display', x: 250, y: 240, rotation: 0, props: {} },
+      { id: 'sd', type: 'sd_card_module', x: 250, y: 320, rotation: 0, props: {} },
+      { id: 'us', type: 'hcsr04', x: 400, y: 0, rotation: 0, props: { distanceCm: 20 } },
+      { id: 'r2', type: 'relay_2ch', x: 400, y: 120, rotation: 0, props: { activeLow: false } },
+      { id: 'rLoad', type: 'resistor_220', x: 520, y: 120, rotation: 0, props: { ohms: 220 } },
+      { id: 'led2', type: 'led', x: 600, y: 120, rotation: 0, props: { color: 'green' } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'u1', pinId: 'D2' }, to: { compId: 'ds1', pinId: 'DATA' } },
+      { id: 'w2', from: { compId: 'u1', pinId: 'D2' }, to: { compId: 'ds2', pinId: 'DATA' } },
+      { id: 'w3', from: { compId: 'u1', pinId: '5V' }, to: { compId: 'mpu', pinId: 'VCC' } },
+      { id: 'w4', from: { compId: 'u1', pinId: 'GND1' }, to: { compId: 'mpu', pinId: 'GND' } },
+      { id: 'w5', from: { compId: 'u1', pinId: 'A4' }, to: { compId: 'mpu', pinId: 'SDA' } },
+      { id: 'w6', from: { compId: 'u1', pinId: 'A5' }, to: { compId: 'mpu', pinId: 'SCL' } },
+      { id: 'w7', from: { compId: 'u1', pinId: 'D3' }, to: { compId: 'tm', pinId: 'CLK' } },
+      { id: 'w8', from: { compId: 'u1', pinId: 'D4' }, to: { compId: 'tm', pinId: 'DIO' } },
+      { id: 'w9', from: { compId: 'u1', pinId: 'D10' }, to: { compId: 'sd', pinId: 'CS' } },
+      // HC-SR04 VCC kasıtlı olarak bağlanmadı -> pulseIn 0 dönmeli
+      { id: 'w10', from: { compId: 'u1', pinId: 'D5' }, to: { compId: 'us', pinId: 'TRIG' } },
+      { id: 'w11', from: { compId: 'u1', pinId: 'D6' }, to: { compId: 'us', pinId: 'ECHO' } },
+      // 2-kanallı röle: kanal 1 kapalı, kanal 2 açık
+      { id: 'w12', from: { compId: 'u1', pinId: '5V' }, to: { compId: 'r2', pinId: 'VCC' } },
+      { id: 'w13', from: { compId: 'u1', pinId: 'GND1' }, to: { compId: 'r2', pinId: 'GND' } },
+      { id: 'w14', from: { compId: 'u1', pinId: 'D7' }, to: { compId: 'r2', pinId: 'IN1' } },
+      { id: 'w15', from: { compId: 'u1', pinId: 'D8' }, to: { compId: 'r2', pinId: 'IN2' } },
+      { id: 'w16', from: { compId: 'u1', pinId: '5V' }, to: { compId: 'r2', pinId: 'COM2' } },
+      { id: 'w17', from: { compId: 'r2', pinId: 'NO2' }, to: { compId: 'rLoad', pinId: 'P1' } },
+      { id: 'w18', from: { compId: 'rLoad', pinId: 'P2' }, to: { compId: 'led2', pinId: 'A' } },
+      { id: 'w19', from: { compId: 'led2', pinId: 'K' }, to: { compId: 'u1', pinId: 'GND2' } }
+    ]
+  };
+  sim.reset(circuit);
+  let serial = '';
+  const errors = [];
+  const vm = new DA.McuVM({
+    boardId: 'u1', boardType: 'arduino_uno', simulator: sim, getCircuit: () => circuit,
+    onSerial: (t) => { serial += (typeof t === 'string' ? t : t.text); }, onError: (e) => errors.push(e)
+  });
+  assert.equal(vm.start(`
+    #include <Wire.h>
+    #include <OneWire.h>
+    #include <DallasTemperature.h>
+    #include <MPU6050.h>
+    #include <TM1637Display.h>
+    #include <SD.h>
+    OneWire ow(2);
+    DallasTemperature dt(&ow);
+    MPU6050 mpu;
+    TM1637Display disp(3, 4);
+    void setup() {
+      Serial.begin(9600);
+      Wire.begin();
+      dt.begin();
+      dt.requestTemperatures();
+      int16_t ax, ay, az, gx, gy, gz;
+      mpu.getMotion6(&ax, &ay, &az, &gx, &gy, &gz);
+      disp.showNumberDec(-12);
+      int sdBad = SD.begin(4) ? 1 : 0;
+      int sdGood = SD.begin(10) ? 1 : 0;
+      pinMode(5, OUTPUT); pinMode(6, INPUT);
+      digitalWrite(5, HIGH); delayMicroseconds(10); digitalWrite(5, LOW);
+      long dur = pulseIn(6, HIGH);
+      pinMode(7, OUTPUT); pinMode(8, OUTPUT);
+      digitalWrite(7, LOW); digitalWrite(8, HIGH);
+      Serial.print("DC="); Serial.print(dt.getDeviceCount());
+      Serial.print("|T0="); Serial.print(dt.getTempCByIndex(0), 1);
+      Serial.print("|T1="); Serial.print(dt.getTempCByIndex(1), 1);
+      Serial.print("|AX="); Serial.print(ax != 0 ? 1 : 0);
+      Serial.print("|SD="); Serial.print(sdBad); Serial.print(","); Serial.print(sdGood);
+      Serial.print("|US="); Serial.print(dur);
+    }
+    void loop() { delay(100); }
+  `), true);
+  vm.tick(50); sim.step(circuit, 50); sim.step(circuit, 50);
+  assert.equal(errors.length, 0, 'Hata: ' + JSON.stringify(errors));
+  assert.ok(serial.includes('DC=2|T0=22.5|T1=31.0|AX=1|SD=0,1|US=0'), 'Çıktı: ' + serial);
+  assert.ok(sim.state.components.tm && sim.state.components.tm.text.includes('-12'), 'TM1637 negatif göstermeli: ' + JSON.stringify(sim.state.components.tm));
+  assert.equal(sim.state.components.r2.energized1, false);
+  assert.equal(sim.state.components.r2.energized2, true);
+  assert.ok(sim.state.components.led2.brightness > 0.5, 'relay_2ch NO2 üzerindeki yük LED yanmalı');
+});
+
+test('SPICE: Diyot pasifliği I(0)=0, Regülatör (7805/AMS1117) güçsüz/dropout/yük akımı ve Hayalet Toprak giderimi', () => {
+  // 1) Diyot I(0) = 0 (ters sızıntı veya sıfır gerilimde akım üretmez)
+  const simD = new DA.CircuitSimulator();
+  const cD = {
+    components: [
+      { id: 'g', type: 'gnd_node', x: 0, y: 0, rotation: 0, props: {} },
+      { id: 'd1', type: 'diode', x: 80, y: 0, rotation: 0, props: {} },
+      { id: 'r1', type: 'resistor_1k', x: 160, y: 0, rotation: 0, props: { ohms: 1000 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'g', pinId: 'GND' }, to: { compId: 'd1', pinId: 'A' } },
+      { id: 'w2', from: { compId: 'd1', pinId: 'K' }, to: { compId: 'r1', pinId: 'P1' } },
+      { id: 'w3', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'g', pinId: 'GND' } }
+    ]
+  };
+  simD.reset(cD); simD.step(cD, 10);
+  const nMid = simD.state.netlist.pinToNet.get(DA.pinKey('d1', 'K'));
+  assert.ok(Math.abs(simD.state.netVoltages[nMid]) < 1e-6, '0V devrede diyot gerilim üretmemeli: ' + simD.state.netVoltages[nMid]);
+  assert.ok(Math.abs(simD.state.branchCurrents.d1 || 0) < 1e-9, '0V diyot akımı 0 olmalı');
+
+  // 2) Güçsüz 7805 çıkışta 5V üretmez; 9V beslemeli 7805 çıkışta 5V verir ve giriş filtresinden akım çeker
+  const simR = new DA.CircuitSimulator();
+  const cRegOff = {
+    components: [
+      { id: 'g', type: 'gnd_node', x: 0, y: 0, rotation: 0, props: {} },
+      { id: 'reg', type: 'reg_7805', x: 100, y: 0, rotation: 0, props: {} },
+      { id: 'rl', type: 'resistor_1k', x: 200, y: 0, rotation: 0, props: { ohms: 1000 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'g', pinId: 'GND' }, to: { compId: 'reg', pinId: 'GND' } },
+      { id: 'w2', from: { compId: 'reg', pinId: 'OUT' }, to: { compId: 'rl', pinId: 'P1' } },
+      { id: 'w3', from: { compId: 'rl', pinId: 'P2' }, to: { compId: 'g', pinId: 'GND' } }
+    ]
+  };
+  simR.reset(cRegOff); simR.step(cRegOff, 10);
+  const nOutOff = simR.state.netlist.pinToNet.get(DA.pinKey('reg', 'OUT'));
+  assert.ok((simR.state.netVoltages[nOutOff] || 0) < 0.1, 'Girişi boş 7805 çıkışta 5V üretmemeli: ' + simR.state.netVoltages[nOutOff]);
+
+  const cRegOn = {
+    components: [
+      { id: 'p9', type: 'battery_9v', x: 0, y: 0, rotation: 0, props: { voltage: 9 } },
+      { id: 'reg', type: 'reg_7805', x: 100, y: 0, rotation: 0, props: {} },
+      { id: 'rl', type: 'resistor_220', x: 200, y: 0, rotation: 0, props: { ohms: 100 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p9', pinId: 'POS' }, to: { compId: 'reg', pinId: 'IN' } },
+      { id: 'w2', from: { compId: 'p9', pinId: 'NEG' }, to: { compId: 'reg', pinId: 'GND' } },
+      { id: 'w3', from: { compId: 'reg', pinId: 'OUT' }, to: { compId: 'rl', pinId: 'P1' } },
+      { id: 'w4', from: { compId: 'rl', pinId: 'P2' }, to: { compId: 'p9', pinId: 'NEG' } }
+    ]
+  };
+  simR.reset(cRegOn); simR.step(cRegOn, 10);
+  const nOutOn = simR.state.netlist.pinToNet.get(DA.pinKey('reg', 'OUT'));
+  assert.ok(Math.abs(simR.state.netVoltages[nOutOn] - 5.0) < 0.25, '9V beslemeli 7805 ~5V vermeli: ' + simR.state.netVoltages[nOutOn]);
+
+  // 3) Hayalet Toprak yok: Buzzer NEG pini açık NPN kollektörüne bağlıyken GND sayılmaz (buzzer susar)
+  const simB = new DA.CircuitSimulator();
+  const cBuz = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'bz', type: 'buzzer_active', x: 100, y: 0, rotation: 0, props: {} },
+      { id: 'q1', type: 'npn_2n2222', x: 200, y: 0, rotation: 0, props: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'bz', pinId: 'POS' } },
+      { id: 'w2', from: { compId: 'bz', pinId: 'NEG' }, to: { compId: 'q1', pinId: 'C' } },
+      { id: 'w3', from: { compId: 'q1', pinId: 'E' }, to: { compId: 'p5', pinId: 'NEG' } },
+      { id: 'w4', from: { compId: 'q1', pinId: 'B' }, to: { compId: 'p5', pinId: 'NEG' } }
+    ]
+  };
+  simB.reset(cBuz); simB.step(cBuz, 10);
+  const nBuzNeg = simB.state.netlist.pinToNet.get(DA.pinKey('bz', 'NEG'));
+  assert.equal(simB.state.netlist.netById.get(nBuzNeg).isGnd, false, 'Buzzer NEG pini hayalet toprak oluşturmamalı');
+  assert.equal(simB.state.components.bz.active, false, 'NPN kapalıyken low-side buzzer susmalı');
+});
+
+test('SPICE: Diyot/Regülatör üzerinden beslenen L298N/NE555 uyanır, LM358 ray sınırında kalır ve BJT/MOSFET sıfır ofsetli çalışır', () => {
+  // 1) Diyot üzerinden beslenen L298N motor sürücü 1. adımda hemen uyanır
+  const sim = new DA.CircuitSimulator();
+  const cL298 = {
+    components: [
+      { id: 'p9', type: 'battery_9v', x: 0, y: 0, rotation: 0, props: { voltage: 9 } },
+      { id: 'd1', type: 'diode', x: 80, y: 0, rotation: 0, props: {} },
+      { id: 'drv', type: 'driver_l298n', x: 200, y: 0, rotation: 0, props: {} },
+      { id: 'mot', type: 'dc_motor', x: 350, y: 0, rotation: 0, props: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p9', pinId: 'POS' }, to: { compId: 'd1', pinId: 'A' } },
+      { id: 'w2', from: { compId: 'd1', pinId: 'K' }, to: { compId: 'drv', pinId: '12V' } },
+      { id: 'w3', from: { compId: 'p9', pinId: 'NEG' }, to: { compId: 'drv', pinId: 'GND' } },
+      { id: 'w4', from: { compId: 'p9', pinId: 'POS' }, to: { compId: 'drv', pinId: 'IN1' } },
+      { id: 'w5', from: { compId: 'p9', pinId: 'NEG' }, to: { compId: 'drv', pinId: 'IN2' } },
+      { id: 'w6', from: { compId: 'drv', pinId: 'OUT1' }, to: { compId: 'mot', pinId: 'P1' } },
+      { id: 'w7', from: { compId: 'drv', pinId: 'OUT2' }, to: { compId: 'mot', pinId: 'P2' } }
+    ]
+  };
+  sim.reset(cL298); sim.step(cL298, 20);
+  assert.ok(sim.state.components.mot.rpm > 100, 'Diyot arkasındaki L298N motoru döndürmeli, RPM: ' + sim.state.components.mot.rpm);
+
+  // 2) LM358 ray sınırı: 5V beslemede çıkış [0V, 3.85V] aralığında kalır (taşma/negatif gerilim yok)
+  const simOp = new DA.CircuitSimulator();
+  const cOp = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'op', type: 'opamp_lm358', x: 120, y: 0, rotation: 0, props: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'op', pinId: 'VCC' } },
+      { id: 'w2', from: { compId: 'p5', pinId: 'NEG' }, to: { compId: 'op', pinId: 'GND' } },
+      { id: 'w3', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'op', pinId: 'IN1P' } },
+      { id: 'w4', from: { compId: 'p5', pinId: 'NEG' }, to: { compId: 'op', pinId: 'IN1N' } },
+      { id: 'w5', from: { compId: 'p5', pinId: 'NEG' }, to: { compId: 'op', pinId: 'IN2P' } },
+      { id: 'w6', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'op', pinId: 'IN2N' } }
+    ]
+  };
+  simOp.reset(cOp); simOp.step(cOp, 10);
+  const vOut1 = simOp.state.netVoltages[simOp.state.netlist.pinToNet.get(DA.pinKey('op', 'OUT1'))];
+  const vOut2 = simOp.state.netVoltages[simOp.state.netlist.pinToNet.get(DA.pinKey('op', 'OUT2'))];
+  assert.ok(vOut1 > 3.5 && vOut1 <= 3.85, 'LM358 OUT1 Vcc-1.2V (~3.8V) sınırında kalmalı: ' + vOut1);
+  assert.ok(vOut2 >= -0.02 && vOut2 < 0.05, 'LM358 OUT2 0V altında taşmamalı: ' + vOut2);
+
+  // 3) MOSFET drain boşta/0V iken hayalet +0.15V üretmez
+  const simM = new DA.CircuitSimulator();
+  const cMos = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'm1', type: 'nmos_irf540', x: 100, y: 0, rotation: 0, props: {} },
+      { id: 'r1', type: 'resistor_1k', x: 200, y: 0, rotation: 0, props: { ohms: 1000 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'm1', pinId: 'G' } },
+      { id: 'w2', from: { compId: 'p5', pinId: 'NEG' }, to: { compId: 'm1', pinId: 'S' } },
+      { id: 'w3', from: { compId: 'm1', pinId: 'D' }, to: { compId: 'r1', pinId: 'P1' } },
+      { id: 'w4', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'p5', pinId: 'NEG' } }
+    ]
+  };
+  simM.reset(cMos); simM.step(cMos, 10);
+  const vD = simM.state.netVoltages[simM.state.netlist.pinToNet.get(DA.pinKey('m1', 'D'))];
+  assert.ok(Math.abs(vD) < 0.01, 'Vds=0 iken MOSFET drain hayalet +0.15V üretmemeli: ' + vD);
+});
+
+test('Level Shifter: Arduino Uno -> Seviye Dönüştürücü -> 3.3V BMP280 I2C taraması ve dirençli LOW geçişi (kilitlemesiz)', () => {
+  // 1) Uno + Level Shifter + BMP280 I2C
+  const sim = new DA.CircuitSimulator();
+  const circuit = {
+    components: [
+      { id: 'u1', type: 'arduino_uno', x: 0, y: 0, rotation: 0, props: { usbPowered: true } },
+      { id: 'sh', type: 'level_shifter', x: 220, y: 0, rotation: 0, props: {} },
+      { id: 'bmp', type: 'bmp280', x: 380, y: 0, rotation: 0, props: { temperature: 23.4, pressure: 1012 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'u1', pinId: '5V' }, to: { compId: 'sh', pinId: 'HV' } },
+      { id: 'w2', from: { compId: 'u1', pinId: '3V3' }, to: { compId: 'sh', pinId: 'LV' } },
+      { id: 'w3', from: { compId: 'u1', pinId: 'GND1' }, to: { compId: 'sh', pinId: 'GND1' } },
+      { id: 'w4', from: { compId: 'u1', pinId: 'GND1' }, to: { compId: 'sh', pinId: 'GND2' } },
+      { id: 'w5', from: { compId: 'u1', pinId: 'A4' }, to: { compId: 'sh', pinId: 'HV1' } },
+      { id: 'w6', from: { compId: 'u1', pinId: 'A5' }, to: { compId: 'sh', pinId: 'HV2' } },
+      { id: 'w7', from: { compId: 'sh', pinId: 'LV1' }, to: { compId: 'bmp', pinId: 'SDA' } },
+      { id: 'w8', from: { compId: 'sh', pinId: 'LV2' }, to: { compId: 'bmp', pinId: 'SCL' } },
+      { id: 'w9', from: { compId: 'u1', pinId: '3V3' }, to: { compId: 'bmp', pinId: 'VCC' } },
+      { id: 'w10', from: { compId: 'u1', pinId: 'GND1' }, to: { compId: 'bmp', pinId: 'GND' } }
+    ]
+  };
+  sim.reset(circuit);
+  let serial = '';
+  const vm = new DA.McuVM({
+    boardId: 'u1', boardType: 'arduino_uno', simulator: sim, getCircuit: () => circuit,
+    onSerial: (t) => { serial += (typeof t === 'string' ? t : t.text); }
+  });
+  assert.equal(vm.start(`
+    #include <Wire.h>
+    #include <Adafruit_BMP280.h>
+    Adafruit_BMP280 bmp;
+    void setup() {
+      Serial.begin(9600);
+      Wire.begin();
+      Wire.beginTransmission(0x76);
+      int ack = Wire.endTransmission();
+      bmp.begin(0x76);
+      Serial.print("ACK="); Serial.print(ack);
+      Serial.print("|T="); Serial.print(bmp.readTemperature(), 1);
+    }
+    void loop() { delay(100); }
+  `), true);
+  vm.tick(50); sim.step(circuit, 50);
+  assert.ok(serial.includes('ACK=0|T=23.4'), 'Seviye dönüştürücü üzerinden I2C BMP280 okunmalı: ' + serial);
+
+  // 2) 1kΩ dirençle 0V'a çekilen HV1 kilitlenmeden LV1'i LOW'a çekmeli
+  const simL = new DA.CircuitSimulator();
+  const cLow = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'p3', type: 'power_3v3', x: 0, y: 100, rotation: 0, props: { voltage: 3.3 } },
+      { id: 'sh', type: 'level_shifter', x: 160, y: 50, rotation: 0, props: {} },
+      { id: 'r1', type: 'resistor_1k', x: 80, y: 50, rotation: 0, props: { ohms: 1000 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'sh', pinId: 'HV' } },
+      { id: 'w2', from: { compId: 'p3', pinId: 'POS' }, to: { compId: 'sh', pinId: 'LV' } },
+      { id: 'w3', from: { compId: 'p5', pinId: 'NEG' }, to: { compId: 'sh', pinId: 'GND1' } },
+      { id: 'w4', from: { compId: 'p3', pinId: 'NEG' }, to: { compId: 'sh', pinId: 'GND2' } },
+      { id: 'w5', from: { compId: 'p5', pinId: 'NEG' }, to: { compId: 'r1', pinId: 'P1' } },
+      { id: 'w6', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'sh', pinId: 'HV1' } }
+    ]
+  };
+  simL.reset(cLow); simL.step(cLow, 10);
+  const vLv1 = simL.state.netVoltages[simL.state.netlist.pinToNet.get(DA.pinKey('sh', 'LV1'))];
+  assert.ok(vLv1 < 0.8, '1kΩ üzerinden LOW sürülen HV1 -> LV1 kilitlenmeden <0.8V olmalı: ' + vLv1);
+});
+
+test('74HC595 Q7S->DS 16-bit zincirleme & MR reset + A4988 mikro-adım (MS1/MS2/MS3) hassasiyeti', () => {
+  // 1) İki adet 74HC595 zincirleme: 0xAA ardından 0x55 gönderilince sr2=0xAA, sr1=0x55 olmalı
+  const sim = new DA.CircuitSimulator();
+  const cSr = {
+    components: [
+      { id: 'u1', type: 'arduino_uno', x: 0, y: 0, rotation: 0, props: { usbPowered: true } },
+      { id: 'sr1', type: 'ic_74hc595', x: 200, y: 0, rotation: 0, props: {} },
+      { id: 'sr2', type: 'ic_74hc595', x: 350, y: 0, rotation: 0, props: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'u1', pinId: '5V' }, to: { compId: 'sr1', pinId: 'VCC' } },
+      { id: 'w2', from: { compId: 'u1', pinId: 'GND1' }, to: { compId: 'sr1', pinId: 'GND' } },
+      { id: 'w3', from: { compId: 'u1', pinId: '5V' }, to: { compId: 'sr2', pinId: 'VCC' } },
+      { id: 'w4', from: { compId: 'u1', pinId: 'GND1' }, to: { compId: 'sr2', pinId: 'GND' } },
+      { id: 'w5', from: { compId: 'u1', pinId: 'D11' }, to: { compId: 'sr1', pinId: 'DS' } },
+      { id: 'w6', from: { compId: 'sr1', pinId: 'Q7S' }, to: { compId: 'sr2', pinId: 'DS' } },
+      { id: 'w7', from: { compId: 'u1', pinId: 'D12' }, to: { compId: 'sr1', pinId: 'SHCP' } },
+      { id: 'w8', from: { compId: 'u1', pinId: 'D12' }, to: { compId: 'sr2', pinId: 'SHCP' } },
+      { id: 'w9', from: { compId: 'u1', pinId: 'D8' }, to: { compId: 'sr1', pinId: 'STCP' } },
+      { id: 'w10', from: { compId: 'u1', pinId: 'D8' }, to: { compId: 'sr2', pinId: 'STCP' } }
+    ]
+  };
+  sim.reset(cSr);
+  const vm = new DA.McuVM({ boardId: 'u1', boardType: 'arduino_uno', simulator: sim, getCircuit: () => cSr });
+  assert.equal(vm.start(`
+    void setup() {
+      pinMode(8, OUTPUT); pinMode(11, OUTPUT); pinMode(12, OUTPUT);
+      digitalWrite(8, LOW);
+      shiftOut(11, 12, MSBFIRST, 0xAA);
+      shiftOut(11, 12, MSBFIRST, 0x55);
+      digitalWrite(8, HIGH);
+    }
+    void loop() { delay(100); }
+  `), true);
+  vm.tick(50); sim.step(cSr, 50);
+  assert.equal(sim.state.components.sr1.latchReg, 0x55);
+  assert.equal(sim.state.components.sr2.latchReg, 0xAA);
+
+  // 2) A4988 half-step (MS1=HIGH -> 0.9°/adım): 10 adım = tam 9.0°
+  const simA = new DA.CircuitSimulator();
+  const cA4 = {
+    components: [
+      { id: 'u1', type: 'arduino_uno', x: 0, y: 0, rotation: 0, props: { usbPowered: true } },
+      { id: 'a4', type: 'driver_a4988', x: 250, y: 0, rotation: 0, props: {} },
+      { id: 'st', type: 'stepper_nema17', x: 400, y: 0, rotation: 0, props: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'u1', pinId: 'D2' }, to: { compId: 'a4', pinId: 'STEP' } },
+      { id: 'w2', from: { compId: 'u1', pinId: 'D3' }, to: { compId: 'a4', pinId: 'DIR' } },
+      { id: 'w3', from: { compId: 'u1', pinId: '5V' }, to: { compId: 'a4', pinId: 'MS1' } },
+      { id: 'w4', from: { compId: 'a4', pinId: '1A' }, to: { compId: 'st', pinId: 'A1' } }
+    ]
+  };
+  simA.reset(cA4);
+  const vmA = new DA.McuVM({ boardId: 'u1', boardType: 'arduino_uno', simulator: simA, getCircuit: () => cA4 });
+  assert.equal(vmA.start(`
+    void setup() {
+      pinMode(2, OUTPUT); pinMode(3, OUTPUT);
+      digitalWrite(3, HIGH);
+      for (int i = 0; i < 10; i++) { digitalWrite(2, HIGH); digitalWrite(2, LOW); }
+    }
+    void loop() { delay(100); }
+  `), true);
+  vmA.tick(50);
+  assert.equal(simA.state.components.st.angle, 9, 'MS1=HIGH half-step 10 adım tam 9° olmalı');
+});
+
+test('Sigorta (Fuse) 500mA aşırı akımda atar ve devreyi açar; Gerilim bölücü >3.6V OVERVOLTAGE_3V3 uyarısı verir', () => {
+  // 1) Fuse 500mA + 5V + 2Ω yük (~2.4A) -> sigorta atmalı ve yük gerilimi 0V olmalı
+  const simF = new DA.CircuitSimulator();
+  const cFuse = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'f1', type: 'fuse', x: 100, y: 0, rotation: 0, props: { ratingMa: 500 } },
+      { id: 'r1', type: 'resistor', x: 200, y: 0, rotation: 0, props: { ohms: 2 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'f1', pinId: 'P1' } },
+      { id: 'w2', from: { compId: 'f1', pinId: 'P2' }, to: { compId: 'r1', pinId: 'P1' } },
+      { id: 'w3', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'p5', pinId: 'NEG' } }
+    ]
+  };
+  simF.reset(cFuse); simF.step(cFuse, 10);
+  assert.equal(simF.state.components.f1.blown, true, '2.4A akımda 500mA sigorta atmalı');
+  const nLoad = simF.state.netlist.pinToNet.get(DA.pinKey('r1', 'P1'));
+  assert.ok((simF.state.netVoltages[nLoad] || 0) < 0.05, 'Sigorta attıktan sonra yük gerilimi 0V olmalı');
+
+  // 2) 9V -> 1k/1k bölücü (4.5V) -> 3.3V ESP32 GPIO4 => OVERVOLTAGE_3V3 uyarısı
+  const simOv = new DA.CircuitSimulator();
+  const cOv = {
+    components: [
+      { id: 'p9', type: 'battery_9v', x: 0, y: 0, rotation: 0, props: { voltage: 9 } },
+      { id: 'r1', type: 'resistor_1k', x: 100, y: 0, rotation: 0, props: { ohms: 1000 } },
+      { id: 'r2', type: 'resistor_1k', x: 100, y: 80, rotation: 0, props: { ohms: 1000 } },
+      { id: 'e1', type: 'esp32_devkit', x: 250, y: 0, rotation: 0, props: { usbPowered: true } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p9', pinId: 'POS' }, to: { compId: 'r1', pinId: 'P1' } },
+      { id: 'w2', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'r2', pinId: 'P1' } },
+      { id: 'w3', from: { compId: 'r2', pinId: 'P2' }, to: { compId: 'p9', pinId: 'NEG' } },
+      { id: 'w4', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'e1', pinId: 'GPIO4' } },
+      { id: 'w5', from: { compId: 'p9', pinId: 'NEG' }, to: { compId: 'e1', pinId: 'GND1' } }
+    ]
+  };
+  simOv.reset(cOv); simOv.step(cOv, 10);
+  assert.ok(simOv.state.warnings.some(w => w.code === 'OVERVOLTAGE_3V3'), '4.5V bölücü çıkışı 3.3V ESP32 pininde OVERVOLTAGE_3V3 uyarısı vermeli');
+});
+
+test('SPICE: Bobin dt=0 sürekliliği, büyük harf SI öneki (100NF), Pot 0%/100% uç değerleri ve ESP32 3.3V Osiloskop PWM tepe değeri', () => {
+  // 1) Büyük harf SI öneki
+  assert.ok(Math.abs(DA.parseSIValue('100NF', 0) - 100e-9) < 1e-12);
+  assert.ok(Math.abs(DA.parseSIValue('47UH', 0) - 47e-6) < 1e-12);
+  assert.ok(Math.abs(DA.parseSIValue('22PF', 0) - 22e-12) < 1e-15);
+
+  // 2) Bobin dt=0 adımında akım sıfırlanmaz/sıçramaz
+  const simL = new DA.CircuitSimulator();
+  const cL = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'l1', type: 'inductor', x: 100, y: 0, rotation: 0, props: { inductance: '100mH' } },
+      { id: 'r1', type: 'resistor', x: 200, y: 0, rotation: 0, props: { ohms: 10 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'l1', pinId: 'P1' } },
+      { id: 'w2', from: { compId: 'l1', pinId: 'P2' }, to: { compId: 'r1', pinId: 'P1' } },
+      { id: 'w3', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'p5', pinId: 'NEG' } }
+    ]
+  };
+  simL.reset(cL);
+  simL.step(cL, 10); // tau = 100mH / 10.5Ω ≈ 9.5ms -> 10ms'de ~300mA
+  const iBefore = simL.state.components.l1.currentMa;
+  simL.step(cL, 0);
+  const iAfter = simL.state.components.l1.currentMa;
+  assert.ok(iBefore > 200 && Math.abs(iAfter - iBefore) < 5, `dt=0 bobin akımı korunmalı (${iBefore.toFixed(1)}mA -> ${iAfter.toFixed(1)}mA)`);
+
+  // 3) Pot 0% ve 100% tam 0 ve 1023 okumalı
+  const simPot = new DA.CircuitSimulator();
+  const cPot = {
+    components: [
+      { id: 'u1', type: 'arduino_uno', x: 0, y: 0, rotation: 0, props: { usbPowered: true } },
+      { id: 'pot', type: 'potentiometer', x: 200, y: 0, rotation: 0, props: { value: 0, resistance: 10000 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'u1', pinId: '5V' }, to: { compId: 'pot', pinId: 'R' } },
+      { id: 'w2', from: { compId: 'u1', pinId: 'GND1' }, to: { compId: 'pot', pinId: 'L' } },
+      { id: 'w3', from: { compId: 'pot', pinId: 'SIG' }, to: { compId: 'u1', pinId: 'A0' } }
+    ]
+  };
+  simPot.reset(cPot); simPot.step(cPot, 10);
+  assert.equal(simPot.readAnalogPin(cPot, 'u1', 'A0'), 0, 'Pot %0 iken ADC 0 olmalı');
+  cPot.components[1].props.value = 100;
+  simPot.step(cPot, 10);
+  assert.equal(simPot.readAnalogPin(cPot, 'u1', 'A0'), 1023, 'Pot %100 iken ADC 1023 olmalı');
+
+  // 4) ESP32 3.3V PWM Osiloskop tepe değeri 3.3V olmalı (5.0V değil) + dirençsiz PWM LED overcurrent
+  const simOsc = new DA.CircuitSimulator();
+  const cOsc = {
+    components: [
+      { id: 'e1', type: 'esp32_devkit', x: 0, y: 0, rotation: 0, props: { usbPowered: true } },
+      { id: 'osc', type: 'oscilloscope', x: 250, y: 0, rotation: 0, props: {} },
+      { id: 'led', type: 'led', x: 250, y: 100, rotation: 0, props: { color: 'red' } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'e1', pinId: 'GPIO2' }, to: { compId: 'osc', pinId: 'CH1' } },
+      { id: 'w2', from: { compId: 'e1', pinId: 'GND1' }, to: { compId: 'osc', pinId: 'GND' } },
+      { id: 'w3', from: { compId: 'e1', pinId: 'GPIO2' }, to: { compId: 'led', pinId: 'A' } },
+      { id: 'w4', from: { compId: 'e1', pinId: 'GND1' }, to: { compId: 'led', pinId: 'K' } }
+    ]
+  };
+  simOsc.reset(cOsc);
+  const vmO = new DA.McuVM({ boardId: 'e1', boardType: 'esp32_devkit', simulator: simOsc, getCircuit: () => cOsc });
+  assert.equal(vmO.start('void setup(){ pinMode(2, OUTPUT); analogWrite(2, 180); } void loop(){ delay(50); }'), true);
+  vmO.tick(20);
+  for (let i = 0; i < 12; i++) simOsc.step(cOsc, 3);
+  const maxSample = Math.max(...simOsc.state.components.osc.samples);
+  assert.ok(maxSample > 3.0 && maxSample <= 3.35, 'ESP32 PWM osiloskop tepe değeri 3.3V olmalı: ' + maxSample);
+  assert.equal(simOsc.state.components.led.overcurrent, true, 'Dirençsiz PWM LED overcurrent işaretlemeli');
 });
 
 console.log(`\n========================================`);

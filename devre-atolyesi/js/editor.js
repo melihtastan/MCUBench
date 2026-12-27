@@ -93,6 +93,34 @@
     return out + '\n';
   };
 
+  const INDENT_UNIT = '  ';
+
+  DA.computeAutoIndent = function computeAutoIndent(val, selStart, selEnd) {
+    const text = String(val || '');
+    const s = Math.max(0, Math.min(selStart, text.length));
+    const e = Math.max(s, Math.min(selEnd, text.length));
+    const lineStart = text.lastIndexOf('\n', s - 1) + 1;
+    const nextNlIdx = text.indexOf('\n', e);
+    const lineEnd = nextNlIdx === -1 ? text.length : nextNlIdx;
+    const beforeCursor = text.slice(lineStart, s);
+    const afterCursor = text.slice(e, lineEnd);
+    const baseIndent = (beforeCursor.match(/^[ \t]*/) || [''])[0];
+    const codeBefore = beforeCursor.replace(/\/\/.*$/, '').trimEnd();
+
+    const opensBrace = codeBefore.endsWith('{');
+    const opensCaseOrAccess = /^(case\b.*|default|public|private|protected)\s*:$/.test(codeBefore.trim());
+    const closesBraceRightAfter = afterCursor.trimStart().startsWith('}');
+
+    if (opensBrace && closesBraceRightAfter) {
+      const insert = '\n' + baseIndent + INDENT_UNIT + '\n' + baseIndent;
+      const cursorOffset = 1 + baseIndent.length + INDENT_UNIT.length;
+      return { insert, cursorPos: s + cursorOffset };
+    }
+    const extra = (opensBrace || opensCaseOrAccess) ? INDENT_UNIT : '';
+    const insert = '\n' + baseIndent + extra;
+    return { insert, cursorPos: s + insert.length };
+  };
+
   class CodeEditorPanel {
     constructor(app) {
       this.app = app;
@@ -115,6 +143,40 @@
       this._bindEvents();
     }
 
+    _replaceRange(start, end, replacement, nextSelStart, nextSelEnd) {
+      const ta = this.$textarea;
+      if (!ta) return;
+      const before = ta.value.slice(0, start);
+      const after = ta.value.slice(end);
+      const expected = before + replacement + after;
+      ta.focus();
+      ta.setSelectionRange(start, end);
+      let applied = false;
+      if (!replacement.includes('\n') && document.execCommand) {
+        applied = document.execCommand('insertText', false, replacement) && ta.value === expected;
+      }
+      if (!applied) {
+        if (typeof ta.setRangeText === 'function') {
+          ta.setRangeText(replacement, start, end, 'end');
+        } else {
+          ta.value = expected;
+        }
+        if (ta.value !== expected) ta.value = expected;
+      }
+      const cStart = nextSelStart !== undefined ? nextSelStart : start + replacement.length;
+      const cEnd = nextSelEnd !== undefined ? nextSelEnd : cStart;
+      ta.setSelectionRange(cStart, cEnd);
+      this.errorLine = null;
+      this._saveCurrentTabText();
+      this._refreshHighlightAndGutter();
+      if (this.$highlight) {
+        this.$highlight.scrollTop = ta.scrollTop;
+        this.$highlight.scrollLeft = ta.scrollLeft;
+      }
+      if (this.$gutter) this.$gutter.scrollTop = ta.scrollTop;
+      this.app.saveAutoDebounced();
+    }
+
     _bindEvents() {
       if (!this.$textarea) return;
 
@@ -135,21 +197,102 @@
         }
       });
 
+      this._suppressNextLineBreakUntil = 0;
+      this._suppressNextBraceUntil = 0;
+
+      this.$textarea.addEventListener('keypress', (e) => {
+        if ((e.key === 'Enter' || e.keyCode === 13) && Date.now() <= this._suppressNextLineBreakUntil) {
+          e.preventDefault();
+        } else if (e.key === '}' && Date.now() <= this._suppressNextBraceUntil) {
+          e.preventDefault();
+        }
+      });
+
+      this.$textarea.addEventListener('beforeinput', (e) => {
+        if (e.inputType === 'insertLineBreak') {
+          e.preventDefault();
+          if (Date.now() <= this._suppressNextLineBreakUntil) {
+            this._suppressNextLineBreakUntil = 0;
+            return;
+          }
+          const ta = this.$textarea;
+          const s = ta.selectionStart;
+          const end = ta.selectionEnd;
+          const res = DA.computeAutoIndent(ta.value, s, end);
+          this._replaceRange(s, end, res.insert, res.cursorPos, res.cursorPos);
+          return;
+        }
+        if (e.inputType === 'insertText' && e.data === '}' && Date.now() <= this._suppressNextBraceUntil) {
+          e.preventDefault();
+          this._suppressNextBraceUntil = 0;
+        }
+      });
+
       this.$textarea.addEventListener('keydown', (e) => {
+        const ta = this.$textarea;
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          this._suppressNextLineBreakUntil = Date.now() + 80;
+          const s = ta.selectionStart;
+          const end = ta.selectionEnd;
+          const res = DA.computeAutoIndent(ta.value, s, end);
+          this._replaceRange(s, end, res.insert, res.cursorPos, res.cursorPos);
+          return;
+        }
+
+        if (e.key === '}' && !e.ctrlKey && !e.metaKey && !e.altKey && ta.selectionStart === ta.selectionEnd) {
+          const s = ta.selectionStart;
+          const val = ta.value;
+          const lineStart = val.lastIndexOf('\n', s - 1) + 1;
+          const before = val.slice(lineStart, s);
+          if (/^[ ]{2,}$/.test(before) || /^\t+$/.test(before)) {
+            e.preventDefault();
+            this._suppressNextBraceUntil = Date.now() + 80;
+            const removeLen = before.endsWith('\t') ? 1 : INDENT_UNIT.length;
+            this._replaceRange(s - removeLen, s, '}', s - removeLen + 1, s - removeLen + 1);
+            return;
+          }
+        }
+
         if (e.key === 'Tab') {
           e.preventDefault();
-          const ok = document.execCommand && document.execCommand('insertText', false, '  ');
-          if (!ok) {
-            const s = this.$textarea.selectionStart;
-            const end = this.$textarea.selectionEnd;
-            const val = this.$textarea.value;
-            this.$textarea.value = val.slice(0, s) + '  ' + val.slice(end);
-            this.$textarea.selectionStart = this.$textarea.selectionEnd = s + 2;
+          const s = ta.selectionStart;
+          const end = ta.selectionEnd;
+          const val = ta.value;
+
+          if (e.shiftKey) {
+            const blockStart = val.lastIndexOf('\n', s - 1) + 1;
+            const blockText = val.slice(blockStart, end);
+            const lines = blockText.split('\n');
+            let firstRemoved = 0;
+            let totalRemoved = 0;
+            const outLines = lines.map((line, idx) => {
+              let rem = 0;
+              if (line.startsWith(INDENT_UNIT)) rem = INDENT_UNIT.length;
+              else if (line.startsWith('\t') || line.startsWith(' ')) rem = 1;
+              if (idx === 0) firstRemoved = rem;
+              totalRemoved += rem;
+              return line.slice(rem);
+            });
+            if (totalRemoved > 0) {
+              const nextStart = Math.max(blockStart, s - firstRemoved);
+              const nextEnd = Math.max(nextStart, end - totalRemoved);
+              this._replaceRange(blockStart, end, outLines.join('\n'), nextStart, nextEnd);
+            }
+            return;
           }
-          this.errorLine = null;
-          this._saveCurrentTabText();
-          this._refreshHighlightAndGutter();
-          this.app.saveAutoDebounced();
+
+          if (s !== end && val.slice(s, end).includes('\n')) {
+            const blockStart = val.lastIndexOf('\n', s - 1) + 1;
+            const blockText = val.slice(blockStart, end);
+            const lines = blockText.split('\n');
+            const indLines = lines.map(line => INDENT_UNIT + line);
+            const added = INDENT_UNIT.length * lines.length;
+            this._replaceRange(blockStart, end, indLines.join('\n'), s + INDENT_UNIT.length, end + added);
+            return;
+          }
+
+          this._replaceRange(s, end, INDENT_UNIT);
         }
       });
 

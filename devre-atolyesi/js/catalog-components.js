@@ -262,12 +262,12 @@
     pins: [
       { id: 'G', name: 'Segment G', x: 10, y: 10, role: 'passive' },
       { id: 'F', name: 'Segment F', x: 20, y: 10, role: 'passive' },
-      { id: 'COM1', name: 'Ortak (GND)', x: 30, y: 10, role: 'gnd' },
+      { id: 'COM1', name: 'Ortak (GND)', x: 30, y: 10, role: 'passive' },
       { id: 'A', name: 'Segment A', x: 40, y: 10, role: 'passive' },
       { id: 'B', name: 'Segment B', x: 50, y: 10, role: 'passive' },
       { id: 'E', name: 'Segment E', x: 10, y: 70, role: 'passive' },
       { id: 'D', name: 'Segment D', x: 20, y: 70, role: 'passive' },
-      { id: 'COM2', name: 'Ortak (GND)', x: 30, y: 70, role: 'gnd' },
+      { id: 'COM2', name: 'Ortak (GND)', x: 30, y: 70, role: 'passive' },
       { id: 'C', name: 'Segment C', x: 40, y: 70, role: 'passive' },
       { id: 'DP', name: 'Nokta (DP)', x: 50, y: 70, role: 'passive' }
     ],
@@ -327,7 +327,7 @@
       height: 50,
       pins: [
         { id: 'POS', name: '+ (Sinyal)', x: 10, y: 40, role: 'passive' },
-        { id: 'NEG', name: '- (GND)', x: 40, y: 40, role: 'gnd' }
+        { id: 'NEG', name: '- (GND)', x: 40, y: 40, role: 'passive' }
       ],
       svg(comp, simState) {
         const st = simState && simState.components && simState.components[comp.id];
@@ -401,6 +401,7 @@
     name: '2 Kanallı Röle Modülü',
     nameEn: '2-Channel Relay Module',
     category: 'outputs',
+    simKind: 'relay_2ch',
     tags: ['role', 'relay', '2 kanal'],
     description: 'İki bağımsız 5V röle çıkışına sahip kontrol modülü.',
     width: 110,
@@ -415,10 +416,17 @@
       { id: 'NO2', name: 'NO2', x: 70, y: 10, role: 'passive' },
       { id: 'COM2', name: 'COM2', x: 90, y: 10, role: 'passive' }
     ],
+    defaultProps: { activeLow: false },
+    propSchema: [
+      { key: 'activeLow', label: 'Aktif-LOW Tetik', type: 'boolean' }
+    ],
     svg(comp, simState) {
+      const st = simState && simState.components && simState.components[comp.id];
+      const e1 = !!(st && st.energized1);
+      const e2 = !!(st && st.energized2);
       return moduleSVG(this, comp, simState, {
-        bg: '#1e293b', border: '#3b82f6', title: '2-CH RÖLE', titleY: 36,
-        extra: () => `<rect x="14" y="16" width="36" height="24" rx="2" fill="#2563eb"/><rect x="60" y="16" width="36" height="24" rx="2" fill="#2563eb"/>`
+        bg: '#1e293b', border: '#3b82f6', title: '2-CH RÖLE', titleY: 50, titleSize: 6,
+        extra: () => `<rect x="14" y="16" width="36" height="24" rx="2" fill="#2563eb"/><rect x="60" y="16" width="36" height="24" rx="2" fill="#2563eb"/><circle cx="32" cy="28" r="3.2" fill="${e1 ? '#22c55e' : '#1e293b'}"/><circle cx="78" cy="28" r="3.2" fill="${e2 ? '#22c55e' : '#1e293b'}"/>`
       });
     }
   });
@@ -642,7 +650,7 @@
       { id: 'ENB', name: 'ENB (PWM)', x: 60, y: 70, role: 'signal' },
       { id: '12V', name: '12V Giriş', x: 80, y: 70, role: 'vcc' },
       { id: 'GND', name: 'GND', x: 90, y: 70, role: 'gnd' },
-      { id: '5V', name: '5V Çıkış', x: 100, y: 70, role: 'power_out', voltage: 5 },
+      { id: '5V', name: '5V Çıkış', x: 100, y: 70, role: 'reg_out', voltage: 5 },
       { id: 'OUT1', name: 'Motor A+', x: 10, y: 20, role: 'passive' },
       { id: 'OUT2', name: 'Motor A-', x: 10, y: 40, role: 'passive' },
       { id: 'OUT3', name: 'Motor B+', x: 100, y: 20, role: 'passive' },
@@ -854,7 +862,7 @@
     height: 50,
     pins: [
       { id: 'P1', name: '+', x: 20, y: 40, role: 'passive' },
-      { id: 'P2', name: '-', x: 30, y: 40, role: 'gnd' }
+      { id: 'P2', name: '-', x: 30, y: 40, role: 'passive' }
     ],
     svg(comp, simState) {
       const out = [
@@ -1253,7 +1261,7 @@
     name: 'DS18B20 Dijital Sıcaklık (1-Wire)',
     nameEn: 'DS18B20 Digital Temperature Sensor',
     category: 'sensors',
-    simKind: 'dht',
+    simKind: 'ds18b20',
     tags: ['ds18b20', '1-wire', 'sicaklik', 'temperature', 'to-92'],
     description: '1-Wire protokolü ile yüksek hassasiyetli sıcaklık ölçen dijital sensör (4.7kΩ pull-up ile kullanılır).',
     width: 40,
@@ -1642,22 +1650,31 @@
     name: 'Sigorta (500 mA)',
     nameEn: 'Fuse 500mA',
     category: 'passives',
-    simKind: 'wire_bridge',
+    simKind: 'fuse',
     tags: ['sigorta', 'fuse', 'koruma', 'akim'],
-    description: 'Aşırı akım koruma sigortası.',
+    description: 'Aşırı akım koruma sigortası. Nominal akım aşıldığında devreyi keser (simülasyon sıfırlanınca yenilenir).',
     width: 60,
     height: 30,
     pins: [
       { id: 'P1', name: 'Uç 1', x: 10, y: 20, role: 'passive' },
       { id: 'P2', name: 'Uç 2', x: 50, y: 20, role: 'passive' }
     ],
+    defaultProps: { ratingMa: 500 },
+    propSchema: [
+      { key: 'ratingMa', label: 'Nominal Akım (mA)', type: 'number', min: 10, max: 10000 }
+    ],
     svg(comp, simState) {
+      const st = simState && simState.components && simState.components[comp.id];
+      const blown = !!(st && st.blown);
+      const rating = (comp.props && comp.props.ratingMa) || 500;
       return [
-        `<rect x="14" y="14" width="32" height="12" rx="3" fill="rgba(148,163,184,0.22)" stroke="#94a3b8"/>`,
+        `<rect x="14" y="14" width="32" height="12" rx="3" fill="${blown ? 'rgba(239,68,68,0.22)' : 'rgba(148,163,184,0.22)'}" stroke="${blown ? '#ef4444' : '#94a3b8'}"/>`,
         `<rect x="14" y="14" width="7" height="12" fill="#94a3b8"/>`,
         `<rect x="39" y="14" width="7" height="12" fill="#94a3b8"/>`,
-        `<line x1="21" y1="20" x2="39" y2="20" stroke="#d97706" stroke-width="1.5"/>`,
-        `<text class="comp-ext-label" x="30" y="9.5" text-anchor="middle" font-size="5.5" font-family="monospace">500mA</text>`,
+        blown
+          ? `<line x1="21" y1="20" x2="27" y2="17" stroke="#ef4444" stroke-width="1.5"/><line x1="33" y1="23" x2="39" y2="20" stroke="#ef4444" stroke-width="1.5"/>`
+          : `<line x1="21" y1="20" x2="39" y2="20" stroke="#d97706" stroke-width="1.5"/>`,
+        `<text class="comp-ext-label" x="30" y="9.5" text-anchor="middle" font-size="5.5" font-family="monospace">${blown ? 'ATTI!' : rating + 'mA'}</text>`,
         drawPins(this, comp, simState)
       ].join('');
     }
@@ -1751,7 +1768,7 @@
       pins: [
         { id: 'IN', name: 'Giriş (VIN)', x: 10, y: 40, role: 'power_in' },
         { id: 'GND', name: 'GND / ADJ', x: 20, y: 40, role: 'gnd' },
-        { id: 'OUT', name: `Çıkış (${vOut}V)`, x: 30, y: 40, role: 'power_out', voltage: vOut }
+        { id: 'OUT', name: `Çıkış (${vOut}V)`, x: 30, y: 40, role: 'reg_out', voltage: vOut }
       ],
       svg(comp, simState) { return transistorSVG(this, comp, simState, label, true); }
     });

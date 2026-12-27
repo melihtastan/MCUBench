@@ -110,14 +110,28 @@
     'TaskHandle_t', 'QueueHandle_t', 'SemaphoreHandle_t', 'BaseType_t', 'TickType_t', 'UBaseType_t'
   ]);
 
-  const QUALIFIERS = new Set(['const', 'static', 'volatile', 'inline', 'virtual', 'extern', 'mutable']);
+  const QUALIFIERS = new Set(['const', 'static', 'volatile', 'inline', 'virtual', 'extern', 'mutable', 'IRAM_ATTR', 'ICACHE_RAM_ATTR', 'PROGMEM']);
 
   // Gerçekten desteklenmeyen donanım/derleyici düzeyindeki anahtar kelimeler
   const UNSUPPORTED_KEYWORDS = new Set([
     'asm', '__asm__', 'union', 'friend'
   ]);
 
-  // 1. Önişlemci (satır numaralarını koruyarak yorum, #include ve #define işler)
+  function evalPreprocCond(exprStr, defines) {
+    let s = String(exprStr || '').trim();
+    s = s.replace(/\bdefined\s*\(\s*([A-Za-z_]\w*)\s*\)/g, (_, name) => defines.has(name) ? '1' : '0');
+    s = s.replace(/\bdefined\s+([A-Za-z_]\w*)/g, (_, name) => defines.has(name) ? '1' : '0');
+    s = expandMacrosInLine(s, defines);
+    s = s.replace(/\b([A-Za-z_]\w*)\b/g, (m) => (m === 'true' ? '1' : '0'));
+    if (!/^[0-9xXa-fA-F\s+\-*/%<>!=&|^()?:~]+$/.test(s)) return false;
+    try {
+      return !!Function('"use strict"; return (' + s + ');')();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // 1. Önişlemci (satır numaralarını koruyarak yorum, #include, #define ve koşullu derleme işler)
   DA.preprocess = function preprocess(source, extraTabs) {
     const raw = String(source || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
@@ -168,6 +182,8 @@
     const includes = [];
     const defines = new Map();
     const outLines = [];
+    const condStack = []; // { parentActive, branchTaken, active }
+    const isActive = () => condStack.length === 0 || condStack[condStack.length - 1].active;
 
     for (let ln = 0; ln < lines.length; ln++) {
       const lineNum = ln + 1;
@@ -175,6 +191,71 @@
       const trimmed = line.trim();
 
       if (trimmed.startsWith('#')) {
+        const ifdefM = trimmed.match(/^#\s*ifdef\s+([A-Za-z_]\w*)/);
+        if (ifdefM) {
+          const parent = isActive();
+          const cond = parent && defines.has(ifdefM[1]);
+          condStack.push({ parentActive: parent, branchTaken: cond, active: cond });
+          outLines.push('');
+          continue;
+        }
+        const ifndefM = trimmed.match(/^#\s*ifndef\s+([A-Za-z_]\w*)/);
+        if (ifndefM) {
+          const parent = isActive();
+          const cond = parent && !defines.has(ifndefM[1]);
+          condStack.push({ parentActive: parent, branchTaken: cond, active: cond });
+          outLines.push('');
+          continue;
+        }
+        const ifM = trimmed.match(/^#\s*if\s+(.*)$/);
+        if (ifM) {
+          const parent = isActive();
+          const cond = parent && evalPreprocCond(ifM[1], defines);
+          condStack.push({ parentActive: parent, branchTaken: cond, active: cond });
+          outLines.push('');
+          continue;
+        }
+        const elifM = trimmed.match(/^#\s*elif\s+(.*)$/);
+        if (elifM) {
+          if (condStack.length > 0) {
+            const top = condStack[condStack.length - 1];
+            if (top.parentActive && !top.branchTaken && evalPreprocCond(elifM[1], defines)) {
+              top.active = true;
+              top.branchTaken = true;
+            } else {
+              top.active = false;
+            }
+          }
+          outLines.push('');
+          continue;
+        }
+        if (/^#\s*else\b/.test(trimmed)) {
+          if (condStack.length > 0) {
+            const top = condStack[condStack.length - 1];
+            top.active = top.parentActive && !top.branchTaken;
+            top.branchTaken = true;
+          }
+          outLines.push('');
+          continue;
+        }
+        if (/^#\s*endif\b/.test(trimmed)) {
+          if (condStack.length > 0) condStack.pop();
+          outLines.push('');
+          continue;
+        }
+
+        if (!isActive()) {
+          outLines.push('');
+          continue;
+        }
+
+        const undefM = trimmed.match(/^#\s*undef\s+([A-Za-z_]\w*)/);
+        if (undefM) {
+          defines.delete(undefM[1]);
+          outLines.push('');
+          continue;
+        }
+
         const incMatch = trimmed.match(/^#\s*include\s*[<"]([^>"]+)[>"]/);
         if (incMatch) {
           const lib = incMatch[1].trim();
@@ -209,11 +290,16 @@
           continue;
         }
 
-        if (/^#\s*(ifdef|ifndef|endif|else|elif|pragma|undef|if)\b/.test(trimmed)) {
+        if (/^#\s*pragma\b/.test(trimmed)) {
           outLines.push('');
           continue;
         }
         throw new McuError(lineNum, `Satır ${lineNum}: Bilinmeyen önişlemci direktifi: ${trimmed}`, 'syntax');
+      }
+
+      if (!isActive()) {
+        outLines.push('');
+        continue;
       }
 
       let expanded = line;
@@ -635,8 +721,10 @@
         base = parts.join(' ');
       }
 
-      // Trailing const: int const *p
-      if (this.isIdent('const')) { this.next(); isConst = true; }
+      // Trailing const / ESP32-AVR öznitelikleri (ör. void IRAM_ATTR isr(), const int PROGMEM x)
+      while (this.peek().type === 'IDENT' && (this.peek().value === 'const' || this.peek().value === 'IRAM_ATTR' || this.peek().value === 'ICACHE_RAM_ATTR' || this.peek().value === 'PROGMEM')) {
+        if (this.next().value === 'const') isConst = true;
+      }
 
       let ptrDepth = 0;
       while (this.isOp('*')) {
@@ -648,6 +736,9 @@
       if (this.isOp('&')) {
         this.next();
         isRef = true;
+      }
+      while (this.peek().type === 'IDENT' && (this.peek().value === 'IRAM_ATTR' || this.peek().value === 'ICACHE_RAM_ATTR' || this.peek().value === 'PROGMEM')) {
+        this.next();
       }
 
       return { base, isLibClass, isStruct, isClass, isConst, isStatic, isVirtual, ptrDepth, isRef, templateArgs, line: startLine };
@@ -717,8 +808,9 @@
           continue;
         }
 
-        // Yıkıcı: ~ClassName() { ... }
-        if (this.isOp('~') && this.isIdent(name, 1)) {
+        // Yıkıcı: [virtual] ~ClassName() { ... }
+        if ((this.isOp('~') && this.isIdent(name, 1)) || (this.isIdent('virtual') && this.isOp('~', 1) && this.isIdent(name, 2))) {
+          if (this.isIdent('virtual')) this.next();
           const dLine = this.next().line;
           this.next(); // name
           this.parseParamList();
@@ -812,9 +904,29 @@
         return { type: 'Noop', line, body: blk.stmts };
       }
 
-      // typedef OldType NewType;
+      // typedef OldType NewType; veya typedef struct [Tag] { ... } Alias;
       if (this.isIdent('typedef')) {
         const line = this.next().line;
+        if (this.isIdent('struct') && (this.isOp('{', 1) || (this.peek(1).type === 'IDENT' && this.isOp('{', 2)))) {
+          this.next(); // 'struct'
+          let tagName = null;
+          if (this.peek().type === 'IDENT') tagName = this.next().value;
+          this.expectOp('{');
+          const fields = [];
+          while (!this.isOp('}') && this.peek().type !== 'EOF') {
+            if (this.isOp(';')) { this.next(); continue; }
+            const fDecl = this.parseVarDeclStmt(true);
+            for (const d of fDecl.decls) {
+              fields.push({ name: d.name, typeSpec: fDecl.typeSpec, dims: d.dims, init: d.init, ptrDepth: d.ptrDepth, line: d.line });
+            }
+          }
+          this.expectOp('}');
+          const alias = this.expectIdent().value;
+          this.expectOp(';');
+          this.structTypes.add(alias);
+          if (tagName) this.structTypes.add(tagName);
+          return { type: 'StructDecl', name: alias, aliasTag: tagName, fields, trailingVar: null, line };
+        }
         const ts = this.parseTypeSpec();
         const alias = this.expectIdent().value;
         this.typedefAliases.set(alias, ts.base);
@@ -848,6 +960,24 @@
         const saved = this.pos;
         const typeSpec = this.parseTypeSpec();
         const nameTok = this.expectIdent();
+
+        // Sınıf dışı metot tanımı: int Foo::get() { ... }
+        if (this.isOp('::') && this.peek(1).type === 'IDENT' && this.isOp('(', 2)) {
+          this.next(); // '::'
+          const methodTok = this.next();
+          const params = this.parseParamList();
+          while (this.isIdent('const') || this.isIdent('override')) this.next();
+          const body = this.parseBlock();
+          return {
+            type: 'OutOfLineMethodDecl',
+            className: nameTok.value,
+            name: methodTok.value,
+            returnType: typeSpec,
+            params,
+            body,
+            line: typeSpec.line
+          };
+        }
 
         // Kütüphane sınıfı kurucusu (pointer olmayan): DHT dht(4, DHT22); WebServer server(80);
         if (typeSpec.isLibClass && typeSpec.ptrDepth === 0 && !this.isOp('=') && !this.isOp('[')) {
@@ -888,9 +1018,13 @@
 
     parseEnum() {
       const line = this.next().line;
-      if (this.isIdent('class')) this.next();
+      let isScoped = false;
+      if (this.isIdent('class')) { this.next(); isScoped = true; }
       let name = null;
-      if (this.peek().type === 'IDENT') name = this.next().value;
+      if (this.peek().type === 'IDENT') {
+        name = this.next().value;
+        this.typedefAliases.set(name, 'int');
+      }
       this.expectOp('{');
       const items = [];
       let nextVal = 0;
@@ -908,7 +1042,7 @@
       }
       this.expectOp('}');
       if (this.isOp(';')) this.next();
-      return { type: 'EnumDecl', name, items, line };
+      return { type: 'EnumDecl', name, isScoped, items, line };
     }
 
     parseParamList() {
@@ -960,6 +1094,9 @@
           if (this.isOp(']')) dims.push(null);
           else dims.push(this.parseExpr());
           this.expectOp(']');
+        }
+        while (this.isIdent('PROGMEM') || this.isIdent('IRAM_ATTR') || this.isIdent('ICACHE_RAM_ATTR')) {
+          this.next();
         }
         let init = null;
         let ctorArgs = null;
@@ -1123,12 +1260,32 @@
     parseFor() {
       const line = this.next().line;
       this.expectOp('(');
+      // Aralık tabanlı döngü kontrolü: for (Type [&] x : iterable)
+      if (this.isTypeStart(0) && !this.isOp('(', 1)) {
+        const saved = this.pos;
+        const ts = this.parseTypeSpec();
+        if (this.isOp('&')) this.next();
+        if (this.peek().type === 'IDENT' && this.isOp(':', 1)) {
+          const varName = this.next().value;
+          this.next(); // ':'
+          const iterable = this.parseExpr();
+          this.expectOp(')');
+          const body = this.parseStmt();
+          return { type: 'ForOf', typeSpec: ts, varName, iterable, body, line };
+        }
+        this.pos = saved;
+      }
+
       let init = null;
       if (!this.isOp(';')) {
         if (this.isTypeStart(0) && !this.isOp('(', 1)) {
           init = this.parseVarDeclStmt(false);
         } else {
           init = this.parseExpr();
+          while (this.isOp(',')) {
+            this.next();
+            init = { type: 'CommaExpr', exprs: init.type === 'CommaExpr' ? init.exprs.concat([this.parseExpr()]) : [init, this.parseExpr()], line };
+          }
         }
       }
       this.expectOp(';');
@@ -1136,7 +1293,13 @@
       if (!this.isOp(';')) test = this.parseExpr();
       this.expectOp(';');
       let update = null;
-      if (!this.isOp(')')) update = this.parseExpr();
+      if (!this.isOp(')')) {
+        update = this.parseExpr();
+        while (this.isOp(',')) {
+          this.next();
+          update = { type: 'CommaExpr', exprs: update.type === 'CommaExpr' ? update.exprs.concat([this.parseExpr()]) : [update, this.parseExpr()], line };
+        }
+      }
       this.expectOp(')');
       const body = this.parseStmt();
       return { type: 'For', init, test, update, body, line };
@@ -1462,9 +1625,21 @@
   DA.parseSketch = function parseSketch(source, extraTabs) {
     let combined = String(source || '');
     if (extraTabs && extraTabs.length > 0) {
-      const hTabs = extraTabs.filter(t => t.name.endsWith('.h')).map(t => t.code).join('\n');
-      const inoTabs = extraTabs.filter(t => !t.name.endsWith('.h')).map(t => t.code).join('\n');
-      if (hTabs) combined = hTabs + '\n' + combined;
+      const tabByName = new Map(extraTabs.map(t => [t.name, t]));
+      const inlined = new Set();
+      const inlinePass = (text, depth) => {
+        if (depth > 8) return text;
+        return text.replace(/^[ \t]*#\s*include\s*"([^"]+)"[ \t]*$/gm, (match, fname) => {
+          const tab = tabByName.get(fname.trim());
+          if (!tab) return match;
+          inlined.add(tab.name);
+          return inlinePass(String(tab.code || ''), depth + 1);
+        });
+      };
+      combined = inlinePass(combined, 0);
+      const remainingH = extraTabs.filter(t => t.name.endsWith('.h') && !inlined.has(t.name)).map(t => t.code).join('\n');
+      const inoTabs = extraTabs.filter(t => !t.name.endsWith('.h') && !inlined.has(t.name)).map(t => t.code).join('\n');
+      if (remainingH) combined = remainingH + '\n' + combined;
       if (inoTabs) combined = combined + '\n' + inoTabs;
     }
     const prep = DA.preprocess(combined, extraTabs);

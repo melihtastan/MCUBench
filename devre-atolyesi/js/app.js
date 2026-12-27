@@ -485,6 +485,7 @@
       this.recomputeNetlist();
       if (DA.virtualNet) DA.virtualNet.reset();
       if (DA.virtualBLE) DA.virtualBLE.reset();
+      this._vlabUrl = 'http://192.168.4.1/';
       this.editor.clearSerial();
       this.editor.clearConsole();
       this.editor.syncWithCircuit();

@@ -15,16 +15,15 @@
     if (!isFinite(num)) return fallback;
     const prefix = m[2];
     const mult = {
-      'p': 1e-12,
-      'n': 1e-9,
-      'u': 1e-6,
+      'p': 1e-12, 'P': 1e-12,
+      'n': 1e-9, 'N': 1e-9,
+      'u': 1e-6, 'U': 1e-6,
       'µ': 1e-6,
       'μ': 1e-6,
       'm': 1e-3,
-      'k': 1e3,
-      'K': 1e3,
+      'k': 1e3, 'K': 1e3,
       'M': 1e6,
-      'G': 1e9
+      'g': 1e9, 'G': 1e9
     };
     return num * (mult[prefix] || 1);
   };
@@ -79,41 +78,44 @@
     return x;
   }
 
-  // Yumuşak doğrusal olmayan Diyot / LED / Zener I-V modeli ve türevi (Newton-Raphson)
+  // Yumuşak doğrusal olmayan Diyot / LED / Zener I-V modeli ve türevi (pasif: I(0) === 0)
   function evalDiodeIV(vd, vf, ron, vz, rz) {
-    // İleri yön: düzgün geçişli softplus-lineer + Shockley diz karakteristiği
-    const vt = 0.055; // sayısal kararlılık için termal geçiş genişliği
+    const vt = 0.055;
     const gOff = 1e-9;
     let I = vd * gOff;
     let G = gOff;
 
-    // İleri iletim (vd > vf civarı)
+    const soft0 = (-vf / vt > -30) ? (vt * Math.log(1 + Math.exp(-vf / vt))) : 0;
     const xFwd = (vd - vf) / vt;
     if (xFwd > 20) {
-      const iFwd = (vd - vf) / ron;
-      I += iFwd;
+      I += ((vd - vf) - soft0) / ron;
       G += 1 / ron;
-    } else if (xFwd > -18) {
+    } else if (xFwd > -30) {
       const ex = Math.exp(xFwd);
       const soft = vt * Math.log(1 + ex);
       const sig = ex / (1 + ex);
-      I += soft / ron;
+      I += (soft - soft0) / ron;
       G += sig / ron;
+    } else {
+      I -= soft0 / ron;
     }
 
     // Zener ters kırılım (vd < -vz)
     if (vz > 0) {
-      const xRev = (-vd - vz) / vt;
       const rRev = rz || 5;
+      const softRev0 = (-vz / vt > -30) ? (vt * Math.log(1 + Math.exp(-vz / vt))) : 0;
+      const xRev = (-vd - vz) / vt;
       if (xRev > 20) {
-        I -= (-vd - vz) / rRev;
+        I -= ((-vd - vz) - softRev0) / rRev;
         G += 1 / rRev;
-      } else if (xRev > -18) {
+      } else if (xRev > -30) {
         const ex = Math.exp(xRev);
         const soft = vt * Math.log(1 + ex);
         const sig = ex / (1 + ex);
-        I -= soft / rRev;
+        I -= (soft - softRev0) / rRev;
         G += sig / rRev;
+      } else {
+        I += softRev0 / rRev;
       }
     }
     return { I, G };
@@ -169,7 +171,7 @@
           const nb = nl.pinToNet.get(DA.pinKey(c.id, 'P2'));
           if (na && nb && na !== nb) {
             const L = DA.parseSIValue(c.props && c.props.inductance, 10e-3);
-            if (!this.indState[c.id]) this.indState[c.id] = { iPrev: 0, vNow: 0 };
+            if (!this.indState[c.id]) this.indState[c.id] = { iPrev: 0, vNow: 0, stepped: false };
             inductors.push({ compId: c.id, a: na, b: nb, L: Math.max(1e-9, L) });
           }
         } else if (def.simKind === 'led') {
@@ -204,7 +206,7 @@
             diodes.push({ compId: c.id + ':eb', a: ne, b: nb, vf: 0.65, ron: 400, vz: 0, rz: 0, kind: 'bjt_eb' });
           }
           activeComps.push({ comp: c, def });
-        } else if (def.simKind === 'nmos' || def.simKind === 'pmos' || def.simKind === 'lm393' || def.simKind === 'lm358' || def.simKind === 'level_shifter') {
+        } else if (def.simKind === 'nmos' || def.simKind === 'pmos' || def.simKind === 'lm393' || def.simKind === 'lm358' || def.simKind === 'level_shifter' || def.simKind === 'regulator') {
           activeComps.push({ comp: c, def });
         }
         if (def.simKind === 'pc817') {
@@ -284,7 +286,7 @@
           const rSer = 0.5;
           const iPrev = this.indState[ind.compId].iPrev;
           const iNext = dtSec > 0 ? (iPrev * (ind.L / dtSec) + vNow) / (rSer + ind.L / dtSec) : iPrev;
-          this.indState[ind.compId] = { iPrev: iNext, vNow };
+          this.indState[ind.compId] = { iPrev: iNext, vNow, stepped: dtSec > 0 ? true : !!this.indState[ind.compId].stepped };
           this.branchCurrents[ind.compId] = iNext;
         }
         for (const d of diodes) {
@@ -384,16 +386,19 @@
             }
           }
 
-          // Bobinler (Backward Euler + 0.5Ω seri sargı direnci: Geq = 1 / (Rser + L/h))
+          // Bobinler (Backward Euler + 0.5Ω seri sargı direnci; h===0 anlık okumada akı/akım sürekliliğini koru)
           for (const ind of inductors) {
             const rSer = 0.5;
+            const iPrev = this.indState[ind.compId].iPrev;
             if (h > 0) {
               const rEff = rSer + ind.L / h;
               const gL = 1 / rEff;
-              const iPrev = this.indState[ind.compId].iPrev;
               const iEq = iPrev * ((ind.L / h) / rEff);
               stampConductance(ind.a, ind.b, gL);
               stampCurrent(ind.a, ind.b, iEq);
+            } else if (Math.abs(iPrev) > 1e-9 || this.indState[ind.compId].stepped) {
+              stampConductance(ind.a, ind.b, 1e-3);
+              stampCurrent(ind.a, ind.b, iPrev);
             } else {
               stampConductance(ind.a, ind.b, 1 / rSer);
             }
@@ -410,47 +415,100 @@
             stampCurrent(d.a, d.b, iEq);
           }
 
-          // Aktif yarı iletkenler ve entegreler (BJT, MOSFET, PC817, LM393, LM358, Level Shifter)
+          // Aktif yarı iletkenler ve entegreler (BJT, MOSFET, PC817, LM393, LM358, Level Shifter, Regülatör)
           for (const ac of activeComps) {
             const c = ac.comp;
             const def = ac.def;
             if (def.simKind === 'npn' || def.simKind === 'nmos') {
-              const ctrlPin = def.simKind === 'npn' ? 'B' : 'G';
-              const highPin = def.simKind === 'npn' ? 'C' : 'D';
-              const lowPin = def.simKind === 'npn' ? 'E' : 'S';
+              const isMos = def.simKind === 'nmos';
+              const ctrlPin = isMos ? 'G' : 'B';
+              const highPin = isMos ? 'D' : 'C';
+              const lowPin = isMos ? 'S' : 'E';
               const nCtrl = nl.pinToNet.get(DA.pinKey(c.id, ctrlPin));
               const nHigh = nl.pinToNet.get(DA.pinKey(c.id, highPin));
               const nLow = nl.pinToNet.get(DA.pinKey(c.id, lowPin));
               if (!nCtrl || !nHigh || !nLow) continue;
-              const vCtrl = netV[nCtrl], vLow = netV[nLow];
-              if (vCtrl != null && vLow != null) {
+              const vCtrl = netV[nCtrl], vHigh = netV[nHigh], vLow = netV[nLow];
+              if (vCtrl != null && vHigh != null && vLow != null) {
                 const vDrive = vCtrl - vLow;
-                const thresh = def.simKind === 'npn' ? 0.55 : 1.5;
-                if (vDrive > thresh) {
-                  const sat = DA.clamp((vDrive - thresh) / 1.5, 0.05, 1);
-                  const g = sat / 1.5;
-                  stampConductance(nHigh, nLow, g);
-                  // Küçük Vce(sat) ofseti (~0.15V)
-                  stampCurrent(nLow, nHigh, g * 0.15);
+                const vDS = vHigh - vLow;
+                const thresh = isMos ? 1.5 : 0.58;
+                const slope = isMos ? 0.28 : 0.08;
+                const k = DA.clamp((vDrive - thresh) / slope, -25, 25);
+                const sig = 1 / (1 + Math.exp(-k));
+                const dSig = (sig * (1 - sig)) / slope;
+                const gMax = isMos ? 2.0 : 0.8;
+                const g = sig * gMax;
+                const dG = dSig * gMax;
+                // Pasif akım: vDS === 0 iken I === 0 (hayalet +0.15V ofseti yok)
+                const vOff = isMos ? 0 : 0.15;
+                const thV = vOff > 0 ? Math.tanh(vDS / vOff) : 0;
+                const vEff = isMos ? vDS : (vDS - vOff * thV * 0.85);
+                const dvEff = isMos ? 1.0 : (1.0 - 0.85 * (1 - thV * thV));
+                const I = g * vEff;
+                const gds = Math.max(1e-9, g * dvEff);
+                const gm = dG * vEff;
+                const iEq = I - gds * vDS - gm * vDrive;
+                stampConductance(nHigh, nLow, gds);
+                stampCurrent(nHigh, nLow, iEq);
+                // Transkondüktans Jacobian (gm * (V_ctrl - V_low)): emiter/source takipçide hızlı yakınsama
+                if (Math.abs(gm) > 1e-12) {
+                  const iH = netIdx.get(nHigh);
+                  const iL = netIdx.get(nLow);
+                  const iC = netIdx.get(nCtrl);
+                  if (iH != null) {
+                    if (iC != null) A[iH][iC] += gm; else bVec[iH] -= gm * vCtrl;
+                    if (iL != null) A[iH][iL] -= gm; else bVec[iH] += gm * vLow;
+                  }
+                  if (iL != null) {
+                    if (iC != null) A[iL][iC] -= gm; else bVec[iL] += gm * vCtrl;
+                    if (iL != null) A[iL][iL] += gm; else bVec[iL] -= gm * vLow;
+                  }
                 }
               }
             } else if (def.simKind === 'pnp' || def.simKind === 'pmos') {
-              const ctrlPin = def.simKind === 'pnp' ? 'B' : 'G';
-              const highPin = def.simKind === 'pnp' ? 'E' : 'S';
-              const lowPin = def.simKind === 'pnp' ? 'C' : 'D';
+              const isMos = def.simKind === 'pmos';
+              const ctrlPin = isMos ? 'G' : 'B';
+              const highPin = isMos ? 'S' : 'E';
+              const lowPin = isMos ? 'D' : 'C';
               const nCtrl = nl.pinToNet.get(DA.pinKey(c.id, ctrlPin));
               const nHigh = nl.pinToNet.get(DA.pinKey(c.id, highPin));
               const nLow = nl.pinToNet.get(DA.pinKey(c.id, lowPin));
               if (!nCtrl || !nHigh || !nLow) continue;
-              const vCtrl = netV[nCtrl], vHigh = netV[nHigh];
-              if (vCtrl != null && vHigh != null) {
+              const vCtrl = netV[nCtrl], vHigh = netV[nHigh], vLow = netV[nLow];
+              if (vCtrl != null && vHigh != null && vLow != null) {
                 const vDrive = vHigh - vCtrl;
-                const thresh = def.simKind === 'pnp' ? 0.55 : 1.5;
-                if (vDrive > thresh) {
-                  const sat = DA.clamp((vDrive - thresh) / 1.5, 0.05, 1);
-                  const g = sat / 1.5;
-                  stampConductance(nHigh, nLow, g);
-                  stampCurrent(nLow, nHigh, g * 0.15);
+                const vSD = vHigh - vLow;
+                const thresh = isMos ? 1.5 : 0.58;
+                const slope = isMos ? 0.28 : 0.08;
+                const k = DA.clamp((vDrive - thresh) / slope, -25, 25);
+                const sig = 1 / (1 + Math.exp(-k));
+                const dSig = (sig * (1 - sig)) / slope;
+                const gMax = isMos ? 2.0 : 0.8;
+                const g = sig * gMax;
+                const dG = dSig * gMax;
+                const vOff = isMos ? 0 : 0.15;
+                const thV = vOff > 0 ? Math.tanh(vSD / vOff) : 0;
+                const vEff = isMos ? vSD : (vSD - vOff * thV * 0.85);
+                const dvEff = isMos ? 1.0 : (1.0 - 0.85 * (1 - thV * thV));
+                const I = g * vEff;
+                const gds = Math.max(1e-9, g * dvEff);
+                const gm = dG * vEff;
+                const iEq = I - gds * vSD - gm * vDrive;
+                stampConductance(nHigh, nLow, gds);
+                stampCurrent(nHigh, nLow, iEq);
+                if (Math.abs(gm) > 1e-12) {
+                  const iH = netIdx.get(nHigh);
+                  const iL = netIdx.get(nLow);
+                  const iC = netIdx.get(nCtrl);
+                  if (iH != null) {
+                    if (iH != null) A[iH][iH] += gm; else bVec[iH] -= gm * vHigh;
+                    if (iC != null) A[iH][iC] -= gm; else bVec[iH] += gm * vCtrl;
+                  }
+                  if (iL != null) {
+                    if (iH != null) A[iL][iH] -= gm; else bVec[iL] += gm * vHigh;
+                    if (iC != null) A[iL][iC] += gm; else bVec[iL] -= gm * vCtrl;
+                  }
                 }
               }
             } else if (def.simKind === 'pc817') {
@@ -462,15 +520,43 @@
                 const nC = nl.pinToNet.get(DA.pinKey(c.id, 'C'));
                 const nE = nl.pinToNet.get(DA.pinKey(c.id, 'E'));
                 if (nC && nE) {
-                  stampConductance(nC, nE, 0.25);
-                  stampCurrent(nE, nC, 0.25 * 0.2);
+                  const vCE = (netV[nC] || 0) - (netV[nE] || 0);
+                  const thV = Math.tanh(vCE / 0.2);
+                  const vEff = vCE - 0.17 * thV;
+                  const g = 0.25;
+                  stampConductance(nC, nE, g);
+                  stampCurrent(nC, nE, g * (vEff - vCE));
+                }
+              }
+            } else if (def.simKind === 'regulator') {
+              const nIn = nl.pinToNet.get(DA.pinKey(c.id, 'IN'));
+              const nGnd = nl.pinToNet.get(DA.pinKey(c.id, 'GND'));
+              const nOut = nl.pinToNet.get(DA.pinKey(c.id, 'OUT'));
+              if (nIn && nGnd && nOut) {
+                const vIn = netV[nIn];
+                const vGnd = netV[nGnd];
+                const vDrop = 0.8;
+                if (vIn != null && vGnd != null) {
+                  const headroom = (vIn - vGnd) - vDrop;
+                  const vTarget = headroom > 0 ? (vGnd + Math.min(def.regVoltage, headroom)) : vGnd;
+                  const gOut = 0.5;
+                  stampTheveninNode(nOut, gOut, vTarget);
+                  // Regülatör girişinden çıkış akımını + küçük sessiz akımı çek (filtre kondansatörü boşalır)
+                  const vOutNow = netV[nOut] != null ? netV[nOut] : vTarget;
+                  const iOut = Math.max(0, (vTarget - vOutNow) * gOut);
+                  if (headroom > 0) {
+                    stampConductance(nIn, nGnd, 1e-4);
+                    if (iOut > 1e-6) stampCurrent(nIn, nGnd, iOut);
+                  }
                 }
               }
             } else if (def.simKind === 'lm393' || def.simKind === 'lm358') {
               if (isPoweredFn(c.id, 'VCC', 'GND', netV)) {
                 const nVcc = nl.pinToNet.get(DA.pinKey(c.id, 'VCC'));
+                const nGnd = nl.pinToNet.get(DA.pinKey(c.id, 'GND'));
                 const vcc = nVcc ? netV[nVcc] : 5;
-                const maxOut = Math.max(0, vcc - (def.simKind === 'lm358' ? 1.2 : 0.2));
+                const vGnd = (nGnd && netV[nGnd] != null) ? netV[nGnd] : 0;
+                const maxOut = Math.max(vGnd, vcc - (def.simKind === 'lm358' ? 1.2 : 0.2));
                 for (const ch of [1, 2]) {
                   const nP = nl.pinToNet.get(DA.pinKey(c.id, 'IN' + ch + 'P'));
                   const nN = nl.pinToNet.get(DA.pinKey(c.id, 'IN' + ch + 'N'));
@@ -479,21 +565,22 @@
                   const vN = nN ? netV[nN] : null;
                   if (vP != null && vN != null && nOut) {
                     if (def.simKind === 'lm393') {
-                      stampTheveninNode(nOut, 0.1, vP > vN ? maxOut : 0);
+                      stampTheveninNode(nOut, 0.1, vP > vN ? maxOut : vGnd);
                     } else {
-                      // LM358 gerçek SPICE VCVS Jacobian damgalaması (negatif geri beslemede 1-2 adımda tam yakınsama)
+                      // LM358 yumuşak doyuma giren (C∞ tanh) SPICE VCVS + analitik Jacobian (salınımsız ray kilidi)
                       const Aol = 2000;
-                      const gOut = 0.1;
+                      const gOut = 0.2;
                       const iOut = netIdx.get(nOut);
-                      const vOutCur = netV[nOut] != null ? netV[nOut] : (vcc * 0.5);
-                      const satHigh = nr > 0 && vOutCur >= maxOut - 1e-3 && (vP - vN) > 0.002;
-                      const satLow = nr > 0 && vOutCur <= 1e-3 && (vP - vN) < -0.002;
-                      if (satHigh) {
-                        stampTheveninNode(nOut, gOut, maxOut);
-                      } else if (satLow) {
-                        stampTheveninNode(nOut, gOut, 0);
-                      } else if (iOut !== undefined) {
-                        const gm = gOut * Aol;
+                      if (iOut !== undefined) {
+                        const vSpan = Math.max(0.02, maxOut - vGnd);
+                        const vHalf = 0.5 * vSpan;
+                        const vMid = vGnd + vHalf;
+                        const vDiff = vP - vN;
+                        const u = DA.clamp((Aol * vDiff) / vHalf, -20, 20);
+                        const th = Math.tanh(u);
+                        const vTarget = vMid + vHalf * th;
+                        const dV = Aol * (1 - th * th);
+                        const gm = gOut * dV;
                         A[iOut][iOut] += gOut;
                         const iP = netIdx.get(nP);
                         const iN = netIdx.get(nN);
@@ -501,6 +588,7 @@
                         else bVec[iOut] += gm * vP;
                         if (iN !== undefined) A[iOut][iN] += gm;
                         else bVec[iOut] -= gm * vN;
+                        bVec[iOut] += gOut * (vTarget - dV * vDiff);
                       }
                     }
                   }
@@ -516,13 +604,15 @@
                   const nH = nl.pinToNet.get(DA.pinKey(c.id, 'HV' + ch));
                   const nL = nl.pinToNet.get(DA.pinKey(c.id, 'LV' + ch));
                   if (!nH || !nL) continue;
-                  const hDriven = fixedV[nH] != null || (fixedV[nL] == null && netV[nH] != null && netV[nH] > vHv * 0.45);
-                  const lDriven = fixedV[nL] != null || (fixedV[nH] == null && netV[nL] != null && netV[nL] > vLv * 0.45);
-                  if (hDriven && fixedV[nL] == null) {
-                    stampTheveninNode(nL, 0.1, (netV[nH] || 0) > vHv * 0.5 ? vLv : 0);
-                  } else if (lDriven && fixedV[nH] == null) {
-                    stampTheveninNode(nH, 0.1, (netV[nL] || 0) > vLv * 0.5 ? vHv : 0);
-                  }
+                  // BSS138 çift yönlü seviye dönüştürücü: 10kΩ pull-up + düşük seviyede ileten geçiş FET'i (kilitleme yok)
+                  stampConductance(nH, nHv, 1e-4);
+                  stampConductance(nL, nLv, 1e-4);
+                  const vH = netV[nH] != null ? netV[nH] : vHv;
+                  const vL = netV[nL] != null ? netV[nL] : vLv;
+                  const vMin = Math.min(vH, vL);
+                  const kPass = DA.clamp(((vLv - 1.1) - vMin) / 0.06, -20, 20);
+                  const gPass = 0.25 / (1 + Math.exp(-kPass));
+                  if (gPass > 1e-7) stampConductance(nH, nL, gPass);
                 }
               }
             }
@@ -560,7 +650,7 @@
             const rSer = 0.5;
             const iPrev = this.indState[ind.compId].iPrev;
             const iNext = (iPrev * (ind.L / h) + vNow) / (rSer + ind.L / h);
-            this.indState[ind.compId] = { iPrev: iNext, vNow };
+            this.indState[ind.compId] = { iPrev: iNext, vNow, stepped: true };
             this.branchCurrents[ind.compId] = iNext;
           }
         }

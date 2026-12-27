@@ -138,6 +138,10 @@
         const rState = runtimeState && runtimeState.components && runtimeState.components[c.id];
         const energized = !!(rState && rState.energized);
         uf.union(DA.pinKey(c.id, 'COM'), DA.pinKey(c.id, energized ? 'NO' : 'NC'));
+      } else if (def.simKind === 'relay_2ch') {
+        const rState = runtimeState && runtimeState.components && runtimeState.components[c.id];
+        if (rState && rState.energized1) uf.union(DA.pinKey(c.id, 'COM1'), DA.pinKey(c.id, 'NO1'));
+        if (rState && rState.energized2) uf.union(DA.pinKey(c.id, 'COM2'), DA.pinKey(c.id, 'NO2'));
       } else if (def.simKind === 'dip_switch_4') {
         for (let k = 1; k <= 4; k++) {
           if (c.props && c.props['sw' + k]) {
@@ -221,8 +225,9 @@
         if (!pin) continue;
 
         const isPowerActive = (def.isBoard ? (!comp.props || comp.props.usbPowered !== false) : (!comp.props || comp.props.enabled !== false));
+        const isGroundSource = def.isBoard || def.simKind === 'power_source' || def.simKind === 'gnd_node' || def.simKind === 'signal_generator';
 
-        if (pin.role === 'gnd') isGnd = true;
+        if (pin.role === 'gnd' && isGroundSource) isGnd = true;
         if (pin.role === 'power_out' && isPowerActive) {
           const v = (comp.props && comp.props.voltage != null) ? Number(comp.props.voltage) : (pin.voltage || 5);
           powerVolts.push({ voltage: v, compId, pinId, compName: def.name });
@@ -324,6 +329,11 @@
             if (outV > maxNetDriveV) maxNetDriveV = outV;
           }
         }
+      }
+
+      if (runtimeState && runtimeState.netVoltages && runtimeState.netVoltages[net.id] != null) {
+        const simV = runtimeState.netVoltages[net.id];
+        if (simV > maxNetDriveV) maxNetDriveV = simV;
       }
 
       if (maxNetDriveV > 3.6) {

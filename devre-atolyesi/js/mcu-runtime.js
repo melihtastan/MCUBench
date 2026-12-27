@@ -33,14 +33,67 @@
     return true;
   }
 
-  function formatNumberPrint(val, fmt) {
+  function decodeCharArray(arr) {
+    let s = '';
+    for (let i = 0; i < arr.length; i++) {
+      const c = Math.trunc(Number(arr[i]) || 0);
+      if (c === 0) break;
+      s += String.fromCharCode(c & 0xff);
+    }
+    return s;
+  }
+
+  function formatPrintf(fmtStr, args) {
+    let ai = 0;
+    return String(fmtStr || '').replace(/%(%|([-+0 ]*)(\d*)(?:\.(\d+))?(?:l|ll|h|z)?([diuoxXfFeEgGcs]))/g, (m, full, flags, width, prec, spec) => {
+      if (full === '%') return '%';
+      const raw = ai < args.length ? args[ai++] : 0;
+      const padZero = flags && flags.includes('0') && !(flags.includes('-'));
+      const leftAlign = flags && flags.includes('-');
+      const w = width ? parseInt(width, 10) : 0;
+      let out = '';
+      if (spec === 's') {
+        out = Array.isArray(raw) ? decodeCharArray(raw) : (raw && raw.__isPtr && raw.kind === 'arr' ? decodeCharArray(raw.target.slice(raw.offset)) : String(raw == null ? '' : raw));
+      } else if (spec === 'c') {
+        out = typeof raw === 'string' ? raw.charAt(0) : String.fromCharCode(Math.trunc(Number(raw) || 0) & 0xff);
+      } else if (spec === 'd' || spec === 'i') {
+        out = String(Math.trunc(Number(raw) || 0));
+      } else if (spec === 'u') {
+        out = String((Math.trunc(Number(raw) || 0)) >>> 0);
+      } else if (spec === 'x' || spec === 'X') {
+        out = ((Math.trunc(Number(raw) || 0)) >>> 0).toString(16);
+        if (spec === 'X') out = out.toUpperCase();
+      } else if (spec === 'o') {
+        out = ((Math.trunc(Number(raw) || 0)) >>> 0).toString(8);
+      } else {
+        const p = prec !== undefined ? parseInt(prec, 10) : 6;
+        out = (Number(raw) || 0).toFixed(DA.clamp(p, 0, 12));
+      }
+      if (w > out.length) {
+        const pad = (padZero ? '0' : ' ').repeat(w - out.length);
+        if (leftAlign) out = out + pad;
+        else if (padZero && (out.startsWith('-') || out.startsWith('+'))) out = out[0] + pad + out.slice(1);
+        else out = pad + out;
+      }
+      return out;
+    });
+  }
+
+  function formatNumberPrint(val, fmt, isChar) {
     if (val === null) return '0';
     if (val && val.__isBuiltinObj && typeof val.toString === 'function' && val.toString !== Object.prototype.toString) {
       return val.toString();
     }
-    if (val && val.__isPtr) return '0x' + (val.addr >>> 0).toString(16).toUpperCase();
+    if (val && val.__isPtr) {
+      if (val.kind === 'arr' && val.type === 'char') return decodeCharArray(val.target.slice(val.offset));
+      return '0x' + (val.addr >>> 0).toString(16).toUpperCase();
+    }
+    if (Array.isArray(val)) return decodeCharArray(val);
     if (typeof val === 'boolean') return val ? '1' : '0';
     if (typeof val === 'string') return val;
+    if (isChar && typeof val === 'number' && fmt === undefined) {
+      return String.fromCharCode(Math.trunc(val) & 0xff);
+    }
     if (typeof val !== 'number' || Number.isNaN(val)) return 'nan';
     if (fmt === undefined) {
       return Number.isInteger(val) ? String(val) : val.toFixed(2);
@@ -124,6 +177,7 @@
       this.functions = new Map();
       this.classes = new Map();
       this.structs = new Map();
+      this._staticLocals = new Map();
       this.rtosTasks = [];
       this._activeServers = [];
       this._nextAddr = 0x20000100;
@@ -188,6 +242,7 @@
       this.ledcChannels = {};
       this.rtosTasks = [];
       this._activeServers = [];
+      this._staticLocals = new Map();
       this._nextAddr = 0x20000100;
 
       if (DA.virtualNet) DA.virtualNet.reset();
@@ -204,6 +259,7 @@
         bs.lcds = {};
         bs.oleds = {};
         bs.builtinLed = false;
+        bs.i2cOverride = null;
       }
 
       this.globalEnv = new Env(null);
@@ -347,16 +403,16 @@
             const circuit = vm.getCircuit();
             const sdMod = circuit.components.find(c => c.type === 'sd_card_module');
             // Devrede MicroSD modülü varsa CS pini kontrol edilir; yoksa da sanal kart izin verilir
-            if (sdMod && pid) {
-              const found = vm.simulator.findDeviceOnPin(circuit, vm.boardId, pid, 'sd_card', 'CS');
-              this._mounted = !!found || true;
+            if (sdMod) {
+              const found = pid ? vm.simulator.findDeviceOnPin(circuit, vm.boardId, pid, 'sd_card', 'CS') : null;
+              this._mounted = !!found;
             } else {
               this._mounted = true;
             }
           } else {
             this._mounted = true;
           }
-          return true;
+          return this._mounted;
         },
         end() { this._mounted = false; },
         format() { if (fs) { fs.mounts[mount] = {}; fs._emit(); } return true; },
@@ -537,14 +593,41 @@
         },
         put(addr, val) {
           const a = Math.trunc(Number(addr) || 0);
+          if (!this._typedSlots) this._typedSlots = new Map();
+          if (val && (val.__isStruct || val.__isObj)) {
+            this._typedSlots.set(a, DA.deepClone(val));
+            this.write(a, 1);
+            return;
+          }
+          if (typeof val === 'number' && !Number.isInteger(val)) {
+            this._typedSlots.set(a, val);
+            const buf = new ArrayBuffer(4);
+            new DataView(buf).setFloat32(0, val, true);
+            const u8 = new Uint8Array(buf);
+            for (let i = 0; i < 4; i++) this.write(a + i, u8[i]);
+            return;
+          }
           const n = Math.trunc(Number(val) || 0);
+          this._typedSlots.set(a, n);
           this.write(a, n & 0xff);
           this.write(a + 1, (n >> 8) & 0xff);
           this.write(a + 2, (n >> 16) & 0xff);
           this.write(a + 3, (n >> 24) & 0xff);
         },
-        get(addr) {
+        get(addr, target) {
           const a = Math.trunc(Number(addr) || 0);
+          if (this._typedSlots && this._typedSlots.has(a)) {
+            const saved = this._typedSlots.get(a);
+            if (saved && (saved.__isStruct || saved.__isObj)) {
+              const cloned = DA.deepClone(saved);
+              if (target && (target.__isStruct || target.__isObj)) {
+                Object.assign(target, cloned);
+                return target;
+              }
+              return cloned;
+            }
+            return saved;
+          }
           return (this.read(a) | (this.read(a + 1) << 8) | (this.read(a + 2) << 16) | (this.read(a + 3) << 24));
         }
       };
@@ -560,58 +643,90 @@
       this.onSerial({ text: (prefix || '') + s, timeMs: Math.floor(this.virtualTimeMs) });
     }
 
-    _createSerialObj(prefix) {
+    _createSerialObj(prefix, isolated) {
       const vm = this;
+      let localRx = '';
+      let localBaud = 9600;
+      const getRx = () => (isolated ? localRx : vm.serialRxBuffer);
+      const setRx = (v) => { if (isolated) localRx = v; else vm.serialRxBuffer = v; };
       return {
         __isBuiltinObj: true,
-        begin(baud) { vm.serialBaud = Number(baud) || 9600; },
+        __isSerialObj: true,
+        begin(baud) {
+          const b = Number(baud) || 9600;
+          if (isolated) localBaud = b;
+          else vm.serialBaud = b;
+        },
         print(val, fmt) {
-          vm._emitSerialText(formatNumberPrint(val, fmt), prefix);
+          const isCh = !!(this.__nextArgIsChar);
+          this.__nextArgIsChar = false;
+          vm._emitSerialText(formatNumberPrint(val, fmt, isCh), prefix);
         },
         println(val, fmt) {
-          const txt = val === undefined ? '\n' : formatNumberPrint(val, fmt) + '\n';
+          const isCh = !!(this.__nextArgIsChar);
+          this.__nextArgIsChar = false;
+          const txt = val === undefined ? '\n' : formatNumberPrint(val, fmt, isCh) + '\n';
           vm._emitSerialText(txt, prefix);
         },
-        available() { return vm.serialRxBuffer.length; },
+        write(val, len) {
+          let txt = '';
+          if (typeof val === 'string') txt = len != null ? val.slice(0, Number(len)) : val;
+          else if (Array.isArray(val)) txt = decodeCharArray(len != null ? val.slice(0, Number(len)) : val);
+          else if (typeof val === 'number') txt = String.fromCharCode(Math.trunc(val) & 0xff);
+          else txt = String(val == null ? '' : val);
+          vm._emitSerialText(txt, prefix);
+          return txt.length;
+        },
+        printf(fmt, ...rest) {
+          const txt = formatPrintf(fmt, rest);
+          vm._emitSerialText(txt, prefix);
+          return txt.length;
+        },
+        available() { return getRx().length; },
         read() {
-          if (!vm.serialRxBuffer.length) return -1;
-          const code = vm.serialRxBuffer.charCodeAt(0);
-          vm.serialRxBuffer = vm.serialRxBuffer.slice(1);
+          const rx = getRx();
+          if (!rx.length) return -1;
+          const code = rx.charCodeAt(0);
+          setRx(rx.slice(1));
           return code;
         },
         peek() {
-          return vm.serialRxBuffer.length ? vm.serialRxBuffer.charCodeAt(0) : -1;
+          const rx = getRx();
+          return rx.length ? rx.charCodeAt(0) : -1;
         },
         readString() {
-          const out = vm.serialRxBuffer;
-          vm.serialRxBuffer = '';
+          const out = getRx();
+          setRx('');
           return out;
         },
         readStringUntil(delim) {
+          const rx = getRx();
           const ch = typeof delim === 'number' ? String.fromCharCode(delim) : String(delim || '\n');
-          const idx = vm.serialRxBuffer.indexOf(ch);
+          const idx = rx.indexOf(ch);
           if (idx === -1) {
-            const out = vm.serialRxBuffer;
-            vm.serialRxBuffer = '';
-            return out;
+            setRx('');
+            return rx;
           }
-          const out = vm.serialRxBuffer.slice(0, idx);
-          vm.serialRxBuffer = vm.serialRxBuffer.slice(idx + 1);
+          const out = rx.slice(0, idx);
+          setRx(rx.slice(idx + 1));
           return out;
         },
         parseInt() {
-          const m = vm.serialRxBuffer.match(/^\s*([-+]?\d+)/);
+          const rx = getRx();
+          const m = rx.match(/^\s*([-+]?\d+)/);
           if (!m) return 0;
-          vm.serialRxBuffer = vm.serialRxBuffer.slice(m[0].length);
+          setRx(rx.slice(m[0].length));
           return parseInt(m[1], 10);
         },
         parseFloat() {
-          const m = vm.serialRxBuffer.match(/^\s*([-+]?\d*\.?\d+)/);
+          const rx = getRx();
+          const m = rx.match(/^\s*([-+]?\d*\.?\d+)/);
           if (!m) return 0;
-          vm.serialRxBuffer = vm.serialRxBuffer.slice(m[0].length);
+          setRx(rx.slice(m[0].length));
           return parseFloat(m[1]);
         },
-        flush() {}
+        flush() {},
+        _pushLocalRx(s) { if (isolated) localRx += String(s || ''); }
       };
     }
 
@@ -623,23 +738,58 @@
         bmp280: 0x76,
         mpu6050: 0x68
       };
+      const findDevAtAddr = (addr) => {
+        const circuit = vm.getCircuit();
+        const allI2C = vm.simulator.findAllI2CDevices ? vm.simulator.findAllI2CDevices(circuit, vm.boardId) : [];
+        for (const dev of allI2C) {
+          const rawAddr = (dev.props && dev.props.i2cAddr) ? parseInt(String(dev.props.i2cAddr), 16) : defaultAddrMap[dev.type];
+          if (rawAddr === addr) return dev;
+        }
+        return null;
+      };
       return {
         __isBuiltinObj: true,
         _rx: [],
         _txAddr: -1,
-        begin() {},
-        beginTransmission(addr) { this._txAddr = Math.trunc(Number(addr) || 0) & 0x7f; },
-        write() { return 1; },
-        endTransmission() {
-          const circuit = vm.getCircuit();
-          const allI2C = vm.simulator.findAllI2CDevices ? vm.simulator.findAllI2CDevices(circuit, vm.boardId) : [];
-          for (const dev of allI2C) {
-            const rawAddr = (dev.props && dev.props.i2cAddr) ? parseInt(String(dev.props.i2cAddr), 16) : defaultAddrMap[dev.type];
-            if (rawAddr === this._txAddr) return 0; // ACK
+        _lastReg: 0,
+        begin(sda, scl) {
+          const bs = vm.simulator.state.boards[vm.boardId];
+          if (bs && sda != null && scl != null) {
+            const sdaId = vm.resolvePinId(sda, 1);
+            const sclId = vm.resolvePinId(scl, 1);
+            if (sdaId && sclId) bs.i2cOverride = { sda: sdaId, scl: sclId };
           }
-          return 2; // NACK
         },
-        requestFrom() { return 0; },
+        beginTransmission(addr) { this._txAddr = Math.trunc(Number(addr) || 0) & 0x7f; },
+        write(b) { this._lastReg = Math.trunc(Number(b) || 0) & 0xff; return 1; },
+        endTransmission() {
+          return findDevAtAddr(this._txAddr) ? 0 : 2;
+        },
+        requestFrom(addr, qty) {
+          const targetAddr = Math.trunc(Number(addr) || 0) & 0x7f;
+          const n = Math.max(0, Math.min(32, Math.trunc(Number(qty) || 0)));
+          const dev = findDevAtAddr(targetAddr);
+          this._rx = [];
+          if (!dev || n <= 0) return 0;
+          if (dev.type === 'mpu6050' && this._lastReg === 0x75) {
+            this._rx.push(0x68);
+          } else if (dev.type === 'bmp280' && this._lastReg === 0xd0) {
+            this._rx.push(0x58);
+          } else if (dev.type === 'mpu6050') {
+            const pitch = Number((dev.props && dev.props.pitch) || 0);
+            const roll = Number((dev.props && dev.props.roll) || 0);
+            const ax = Math.round(Math.sin(pitch * Math.PI / 180) * 16384);
+            const ay = Math.round(Math.sin(roll * Math.PI / 180) * 16384);
+            const az = Math.round(Math.cos(pitch * Math.PI / 180) * 16384);
+            const words = [ax, ay, az, 0, 0, 0, 0];
+            for (const w of words) {
+              this._rx.push((w >> 8) & 0xff, w & 0xff);
+            }
+          }
+          while (this._rx.length < n) this._rx.push(0);
+          if (this._rx.length > n) this._rx = this._rx.slice(0, n);
+          return this._rx.length;
+        },
         available() { return this._rx.length; },
         read() { return this._rx.length ? this._rx.shift() : 0; }
       };
@@ -779,7 +929,9 @@
             this._cy = DA.clamp(Math.trunc(Number(r) || 0), 0, this._rows - 1);
           },
           print(val, fmt) {
-            const txt = formatNumberPrint(val, fmt);
+            const isCh = !!(this.__nextArgIsChar);
+            this.__nextArgIsChar = false;
+            const txt = formatNumberPrint(val, fmt, isCh);
             const row = this._lines[this._cy] || ' '.repeat(this._cols);
             const chars = row.padEnd(this._cols, ' ').split('');
             for (let i = 0; i < txt.length && this._cx < this._cols; i++) {
@@ -787,6 +939,11 @@
             }
             this._lines[this._cy] = chars.join('');
             this._flush();
+          },
+          write(val) {
+            const ch = typeof val === 'string' ? val.charAt(0) : String.fromCharCode(Math.trunc(Number(val) || 0) & 0xff);
+            this.print(ch);
+            return 1;
           },
           println(val, fmt) {
             if (val !== undefined) this.print(val, fmt);
@@ -810,9 +967,16 @@
           setTextColor() {},
           setCursor(x, y) { this._cx = Number(x) || 0; this._cy = Number(y) || 0; },
           print(val, fmt) {
-            const txt = formatNumberPrint(val, fmt);
+            const isCh = !!(this.__nextArgIsChar);
+            this.__nextArgIsChar = false;
+            const txt = formatNumberPrint(val, fmt, isCh);
             this._buf.push({ op: 'text', x: this._cx, y: this._cy, size: this._textSize, text: txt });
             this._cx += txt.length * 6 * this._textSize;
+          },
+          write(val) {
+            const ch = typeof val === 'string' ? val.charAt(0) : String.fromCharCode(Math.trunc(Number(val) || 0) & 0xff);
+            this.print(ch);
+            return 1;
           },
           println(val, fmt) {
             if (val !== undefined) this.print(val, fmt);
@@ -839,7 +1003,7 @@
       }
 
       if (className === 'SoftwareSerial') {
-        return vm._createSerialObj('[SoftSerial] ');
+        return vm._createSerialObj('[SoftSerial] ', true);
       }
 
       if (className === 'Stepper') {
@@ -972,7 +1136,21 @@
           },
           getAccelX() { return Math.round(Math.sin(this.getPitch() * Math.PI / 180) * 16384); },
           getAccelY() { return Math.round(Math.sin(this.getRoll() * Math.PI / 180) * 16384); },
-          getAccelZ() { return Math.round(Math.cos(this.getPitch() * Math.PI / 180) * 16384); }
+          getAccelZ() { return Math.round(Math.cos(this.getPitch() * Math.PI / 180) * 16384); },
+          getAcceleration(axPtr, ayPtr, azPtr) {
+            const setP = (p, v) => { if (p && p.__isPtr) vm._derefLValue(p, line).set(v); };
+            setP(axPtr, this.getAccelX());
+            setP(ayPtr, this.getAccelY());
+            setP(azPtr, this.getAccelZ());
+          },
+          getRotation(gxPtr, gyPtr, gzPtr) {
+            const setP = (p, v) => { if (p && p.__isPtr) vm._derefLValue(p, line).set(v); };
+            setP(gxPtr, 0); setP(gyPtr, 0); setP(gzPtr, 0);
+          },
+          getMotion6(axPtr, ayPtr, azPtr, gxPtr, gyPtr, gzPtr) {
+            this.getAcceleration(axPtr, ayPtr, azPtr);
+            this.getRotation(gxPtr, gyPtr, gzPtr);
+          }
         };
       }
 
@@ -985,17 +1163,53 @@
         let ow = args[0];
         if (ow && ow.__isPtr) ow = ow.kind === 'var' ? ow.target.value : ow.target;
         const pinId = ow && ow._oneWirePinId ? ow._oneWirePinId : null;
-        let lastTemp = 25.0;
+        let lastTemps = [];
         return {
           __isBuiltinObj: true,
           begin() {},
-          requestTemperatures() {
-            const dev = pinId && vm.simulator.findDeviceOnPin(vm.getCircuit(), vm.boardId, pinId, 'dht', 'DATA');
-            if (dev) lastTemp = Number((dev.props && dev.props.temperature != null) ? dev.props.temperature : 25.0);
-            else lastTemp = -127.0;
+          getDeviceCount() {
+            const circuit = vm.getCircuit();
+            const nl = vm.simulator.state.netlist;
+            if (!pinId || !nl) return 0;
+            const netId = nl.pinToNet.get(`${vm.boardId}:${pinId}`);
+            if (!netId) return 0;
+            const net = nl.netById.get(netId);
+            if (!net) return 0;
+            let count = 0;
+            for (const m of net.members) {
+              if (m.compId === vm.boardId) continue;
+              const c = circuit.components.find(x => x.id === m.compId);
+              if (c && c.type === 'ds18b20' && m.pinId === 'DATA') count++;
+            }
+            return count;
           },
-          getTempCByIndex() { return lastTemp; },
-          getTempFByIndex() { return lastTemp * 1.8 + 32; }
+          requestTemperatures() {
+            lastTemps = [];
+            const circuit = vm.getCircuit();
+            const nl = vm.simulator.state.netlist;
+            if (!pinId || !nl) return;
+            const netId = nl.pinToNet.get(`${vm.boardId}:${pinId}`);
+            if (!netId) return;
+            const net = nl.netById.get(netId);
+            if (!net) return;
+            const seen = new Set();
+            for (const m of net.members) {
+              if (m.compId === vm.boardId || seen.has(m.compId)) continue;
+              const c = circuit.components.find(x => x.id === m.compId);
+              if (c && c.type === 'ds18b20' && m.pinId === 'DATA') {
+                seen.add(c.id);
+                lastTemps.push(Number((c.props && c.props.temperature != null) ? c.props.temperature : 25.0));
+              }
+            }
+          },
+          getTempCByIndex(idx) {
+            const i = Math.trunc(Number(idx) || 0);
+            return (i >= 0 && i < lastTemps.length) ? lastTemps[i] : -127.0;
+          },
+          getTempFByIndex(idx) {
+            const c = this.getTempCByIndex(idx);
+            return c === -127.0 ? -196.6 : (c * 1.8 + 32);
+          }
         };
       }
 
@@ -1010,18 +1224,23 @@
             vm.simulator.state.components[dev.id] = { text: txt };
           }
         };
+        const fmt4 = (num, leadingZero) => {
+          const n = Math.trunc(Number(num) || 0);
+          if (leadingZero) {
+            if (n < 0) return '-' + String(Math.abs(n)).padStart(3, '0').slice(-3);
+            return String(n).padStart(4, '0').slice(-4);
+          }
+          return String(n).padStart(4, ' ').slice(-4);
+        };
         return {
           __isBuiltinObj: true,
           setBrightness() {},
           clear() { pushText('    '); },
           showNumberDec(num, leadingZero) {
-            const n = Math.trunc(Number(num) || 0);
-            const s = leadingZero ? String(Math.abs(n)).padStart(4, '0') : String(n).padStart(4, ' ');
-            pushText(s.slice(-4));
+            pushText(fmt4(num, leadingZero));
           },
           showNumberDecEx(num, dots, leadingZero) {
-            const n = Math.trunc(Number(num) || 0);
-            const s = (leadingZero ? String(Math.abs(n)).padStart(4, '0') : String(n).padStart(4, ' ')).slice(-4);
+            const s = fmt4(num, leadingZero);
             pushText(dots ? (s.slice(0, 2) + ':' + s.slice(2)) : s);
           }
         };
@@ -1178,11 +1397,11 @@
       if (callable && callable.__isLambda) {
         gen = this._callLambda(callable, args || [], callable.line || this._lastLine);
       } else if (callable && callable.__isFuncRef && this.functions.has(callable.name)) {
-        const fn = this.functions.get(callable.name);
-        gen = this._callUserFunc(fn, args || [], fn.line);
+        const fn = this._resolveUserFunc(callable.name, (args || []).length);
+        if (fn) gen = this._callUserFunc(fn, args || [], fn.line);
       } else if (typeof callable === 'string' && this.functions.has(callable)) {
-        const fn = this.functions.get(callable);
-        gen = this._callUserFunc(fn, args || [], fn.line);
+        const fn = this._resolveUserFunc(callable, (args || []).length);
+        if (fn) gen = this._callUserFunc(fn, args || [], fn.line);
       }
       if (!gen) return undefined;
       let budget = 1200;
@@ -1380,29 +1599,46 @@
       return chain;
     }
 
-    *_instantiateClass(className, ctorArgs, env, callLine) {
+    *_instantiateClass(className, ctorArgs, env, callLine, templateArgs) {
       const chain = this._collectClassChain(className);
       const obj = {
         __isObj: true,
         __className: className,
         __fields: Object.create(null),
         __methods: Object.create(null),
+        __templateVals: Object.create(null),
         __destructor: null
       };
+      // Şablon non-type parametrelerini (örn. template<typename T, int N>) bağla
+      const leafDecl = this.classes.get(className);
+      if (leafDecl && leafDecl.templateParams && templateArgs && templateArgs.length) {
+        for (let ti = 0; ti < leafDecl.templateParams.length && ti < templateArgs.length; ti++) {
+          const pName = leafDecl.templateParams[ti];
+          const tArg = templateArgs[ti];
+          if (typeof tArg === 'number') {
+            obj.__templateVals[pName] = { value: tArg, type: 'int', isConst: true };
+          } else if (typeof tArg === 'string' && /^-?\d+$/.test(tArg.trim())) {
+            obj.__templateVals[pName] = { value: parseInt(tArg, 10), type: 'int', isConst: true };
+          }
+        }
+      }
+      const fieldEvalEnv = new Env(env || this.globalEnv);
+      for (const [k, v] of Object.entries(obj.__templateVals)) fieldEvalEnv.vars[k] = v;
+
       for (const cls of chain) {
         for (const f of cls.fields) {
           let val;
           if (f.dims && f.dims.length > 0) {
-            const len = f.dims[0] ? Math.max(0, Math.trunc(Number(yield* this._evalExpr(f.dims[0], env)))) : 0;
+            const len = f.dims[0] ? Math.max(0, Math.trunc(Number(yield* this._evalExpr(f.dims[0], fieldEvalEnv)))) : 0;
             val = Array.from({ length: len }, () => defaultForType(f.typeSpec.base));
           } else if (f.init) {
-            val = coerceType(yield* this._evalExpr(f.init, env), f.typeSpec.base);
+            val = coerceType(yield* this._evalExpr(f.init, fieldEvalEnv), f.typeSpec.base);
           } else if (f.ptrDepth > 0) {
             val = null;
           } else if (this.classes.has(f.typeSpec.base)) {
-            val = yield* this._instantiateClass(f.typeSpec.base, [], env, callLine);
+            val = yield* this._instantiateClass(f.typeSpec.base, [], fieldEvalEnv, callLine, f.typeSpec.templateArgs);
           } else if (this.structs.has(f.typeSpec.base)) {
-            val = yield* this._instantiateStruct(f.typeSpec.base, null, env);
+            val = yield* this._instantiateStruct(f.typeSpec.base, null, fieldEvalEnv);
           } else {
             val = defaultForType(f.typeSpec.base);
           }
@@ -1438,26 +1674,67 @@
 
     _makeMethodEnv(obj) {
       const objEnv = new Env(this.globalEnv);
-      objEnv.vars = Object.assign(Object.create(null), obj.__fields);
+      objEnv.vars = Object.assign(Object.create(null), obj.__templateVals || {}, obj.__fields);
       objEnv.define('this', this._allocPtr('obj', obj, 0, obj.__className), { isConst: true, type: obj.__className });
       objEnv.__boundInstance = obj;
       return objEnv;
     }
 
-    *_callClassCtor(obj, ctor, args, callLine, chain) {
+    *_bindCallParams(params, args, argNodes, callerEnv, fnEnv, templateParams) {
+      const writeBacks = [];
+      for (let i = 0; i < params.length; i++) {
+        const p = params[i];
+        const argNode = argNodes && argNodes[i];
+        if (p.isRef && argNode && callerEnv) {
+          if (argNode.type === 'Ident') {
+            const cEntry = callerEnv.lookup(argNode.name);
+            if (cEntry) {
+              fnEnv.vars[p.name] = cEntry;
+              continue;
+            }
+          } else if (argNode.type === 'Member' || argNode.type === 'ArrowMember' || argNode.type === 'Index' || argNode.type === 'Deref') {
+            const lv = yield* this._evalLValue(argNode, callerEnv);
+            fnEnv.define(p.name, lv.get(), { type: p.typeSpec.base, isArray: p.isArray });
+            writeBacks.push({ lv, name: p.name });
+            continue;
+          }
+        }
+        let val;
+        if (i < args.length) {
+          val = args[i];
+        } else if (p.defaultVal) {
+          val = yield* this._evalExpr(p.defaultVal, fnEnv);
+        } else {
+          val = defaultForType(p.typeSpec.base);
+        }
+        if (val && val.__isStruct && !p.isRef) {
+          val = Object.assign({}, val);
+        } else if (!p.isArray && !p.ptrDepth && !(templateParams && templateParams.includes(p.typeSpec.base))) {
+          val = coerceType(val, p.typeSpec.base);
+        }
+        fnEnv.define(p.name, val, { type: p.typeSpec.base, isArray: p.isArray, ptrDepth: p.ptrDepth || 0 });
+      }
+      return writeBacks;
+    }
+
+    _applyWriteBacks(writeBacks, fnEnv) {
+      if (!writeBacks || !writeBacks.length) return;
+      for (const wb of writeBacks) {
+        const entry = fnEnv.vars[wb.name];
+        if (entry) wb.lv.set(entry.value);
+      }
+    }
+
+    *_callClassCtor(obj, ctor, args, callLine, chain, argNodes, callerEnv) {
       if (this._callDepth >= MAX_CALL_DEPTH) {
         throw new DA.McuError(callLine, `Satır ${callLine}: Maksimum çağrı derinliği aşıldı.`, 'runtime');
       }
       this._callDepth++;
       const objEnv = this._makeMethodEnv(obj);
       const fnEnv = new Env(objEnv);
+      let writeBacks = null;
       try {
-        for (let i = 0; i < ctor.params.length; i++) {
-          const p = ctor.params[i];
-          let val = i < args.length ? args[i] : (p.defaultVal ? (yield* this._evalExpr(p.defaultVal, fnEnv)) : defaultForType(p.typeSpec.base));
-          if (!p.isArray && !p.ptrDepth) val = coerceType(val, p.typeSpec.base);
-          fnEnv.define(p.name, val, { type: p.typeSpec.base, isArray: p.isArray });
-        }
+        writeBacks = yield* this._bindCallParams(ctor.params, args, argNodes, callerEnv, fnEnv, null);
         const calledBases = new Set();
         for (const initItem of (ctor.initList || [])) {
           const evaled = [];
@@ -1483,72 +1760,103 @@
             }
           }
         }
-        yield* this._execBlock(ctor.body, fnEnv);
+        const sig = yield* this._execBlock(ctor.body, fnEnv);
+        if (sig && sig.signal === 'throw') {
+          const err = new DA.McuError(callLine, `Satır ${callLine}: Yakalanmamış istisna (throw): ${sig.value}`, 'runtime');
+          err.__thrownValue = sig.value;
+          throw err;
+        }
       } finally {
+        this._applyWriteBacks(writeBacks, fnEnv);
         this._callDepth--;
       }
     }
 
-    *_callClassMethod(obj, methodNode, args, callLine) {
+    *_callClassMethod(obj, methodNode, args, callLine, argNodes, callerEnv) {
       if (this._callDepth >= MAX_CALL_DEPTH) {
         throw new DA.McuError(callLine, `Satır ${callLine}: Maksimum çağrı derinliği aşıldı.`, 'runtime');
       }
       this._callDepth++;
       const objEnv = this._makeMethodEnv(obj);
       const fnEnv = new Env(objEnv);
+      let writeBacks = null;
       try {
-        for (let i = 0; i < methodNode.params.length; i++) {
-          const p = methodNode.params[i];
-          let val = i < args.length ? args[i] : (p.defaultVal ? (yield* this._evalExpr(p.defaultVal, fnEnv)) : defaultForType(p.typeSpec.base));
-          if (val && val.__isStruct && !p.isRef) val = Object.assign({}, val);
-          else if (!p.isArray && !p.ptrDepth) val = coerceType(val, p.typeSpec.base);
-          fnEnv.define(p.name, val, { type: p.typeSpec.base, isArray: p.isArray });
-        }
+        writeBacks = yield* this._bindCallParams(methodNode.params, args, argNodes, callerEnv, fnEnv, methodNode.templateParams);
         const sig = yield* this._execBlock(methodNode.body, fnEnv);
         if (sig && sig.signal === 'return') {
           return methodNode.returnType.base === 'void' ? undefined : coerceType(sig.value, methodNode.returnType.base);
         }
+        if (sig && sig.signal === 'throw') {
+          const err = new DA.McuError(callLine, `Satır ${callLine}: Yakalanmamış istisna (throw): ${sig.value}`, 'runtime');
+          err.__thrownValue = sig.value;
+          throw err;
+        }
         return undefined;
       } finally {
+        this._applyWriteBacks(writeBacks, fnEnv);
         this._callDepth--;
       }
     }
 
-    *_callLambda(lambdaObj, args, callLine) {
+    *_callLambda(lambdaObj, args, callLine, argNodes, callerEnv) {
       if (this._callDepth >= MAX_CALL_DEPTH) {
         throw new DA.McuError(callLine, `Satır ${callLine}: Maksimum çağrı derinliği aşıldı.`, 'runtime');
       }
       this._callDepth++;
       const fnEnv = new Env(lambdaObj.closureEnv || this.globalEnv);
+      let writeBacks = null;
       try {
-        for (let i = 0; i < lambdaObj.params.length; i++) {
-          const p = lambdaObj.params[i];
-          let val = i < args.length ? args[i] : (p.defaultVal ? (yield* this._evalExpr(p.defaultVal, fnEnv)) : defaultForType(p.typeSpec.base));
-          if (!p.isArray && !p.ptrDepth) val = coerceType(val, p.typeSpec.base);
-          fnEnv.define(p.name, val, { type: p.typeSpec.base, isArray: p.isArray });
-        }
+        writeBacks = yield* this._bindCallParams(lambdaObj.params, args, argNodes, callerEnv, fnEnv, null);
         const sig = yield* this._execBlock(lambdaObj.body, fnEnv);
         if (sig && sig.signal === 'return') return sig.value;
+        if (sig && sig.signal === 'throw') {
+          const err = new DA.McuError(callLine, `Satır ${callLine}: Yakalanmamış istisna (throw): ${sig.value}`, 'runtime');
+          err.__thrownValue = sig.value;
+          throw err;
+        }
         return undefined;
       } finally {
+        this._applyWriteBacks(writeBacks, fnEnv);
         this._callDepth--;
       }
     }
 
+    _resolveUserFunc(name, argCount) {
+      const list = this.functions.get(name);
+      if (!list) return null;
+      if (!Array.isArray(list)) return list;
+      if (argCount === undefined) return list[0];
+      return list.find(f => f.params.length === argCount)
+        || list.find(f => argCount <= f.params.length && f.params.slice(argCount).every(p => p.defaultVal != null))
+        || list[list.length - 1];
+    }
+
     *_mainGenerator() {
-      // 1. Fonksiyonları, struct ve class şemalarını kaydet
+      // 1. Fonksiyonları (aşırı yükleme destekli), struct ve class şemalarını kaydet
       for (const node of this.ast.body) {
         if (node.type === 'FuncDecl') {
-          this.functions.set(node.name, node);
+          const prev = this.functions.get(node.name);
+          if (Array.isArray(prev)) prev.push(node);
+          else this.functions.set(node.name, [node]);
         } else if (node.type === 'StructDecl') {
           this.structs.set(node.name, node);
+          if (node.aliasTag) this.structs.set(node.aliasTag, node);
         } else if (node.type === 'ClassDecl') {
           this.classes.set(node.name, node);
         }
       }
+      // Sınıf dışı metot tanımlarını (int Foo::get() { ... }) sınıflara bağla
+      for (const node of this.ast.body) {
+        if (node.type === 'OutOfLineMethodDecl' && this.classes.has(node.className)) {
+          const cls = this.classes.get(node.className);
+          const idx = cls.methods.findIndex(m => m.name === node.name && m.params.length === node.params.length);
+          if (idx >= 0) cls.methods[idx] = node;
+          else cls.methods.push(node);
+        }
+      }
 
       for (const node of this.ast.body) {
-        if (node.type === 'Noop' || node.type === 'FuncDecl' || node.type === 'FuncProto') continue;
+        if (node.type === 'Noop' || node.type === 'FuncDecl' || node.type === 'FuncProto' || node.type === 'OutOfLineMethodDecl') continue;
         if (node.type === 'StructDecl') {
           if (node.trailingVar) {
             const inst = yield* this._instantiateStruct(node.name, null, this.globalEnv);
@@ -1562,16 +1870,21 @@
         } else if (node.type === 'ClassInstanceDecl') {
           const evaluatedArgs = [];
           for (const a of node.args) evaluatedArgs.push(yield* this._evalExpr(a, this.globalEnv));
-          const inst = yield* this._instantiateClass(node.className, evaluatedArgs, this.globalEnv, node.line);
+          const inst = yield* this._instantiateClass(node.className, evaluatedArgs, this.globalEnv, node.line, node.templateArgs);
           this.globalEnv.define(node.name, inst, { type: node.className });
         } else if (node.type === 'VarDecl') {
           yield* this._execVarDecl(node, this.globalEnv);
         } else if (node.type === 'EnumDecl') {
           let cur = 0;
+          const enumScope = { __isBuiltinObj: true };
           for (const item of node.items) {
             if (item.expr) cur = Math.trunc(Number(yield* this._evalExpr(item.expr, this.globalEnv)));
-            this.globalEnv.define(item.name, cur, { isConst: true });
+            enumScope[item.name] = cur;
+            if (!node.isScoped) this.globalEnv.define(item.name, cur, { isConst: true });
             cur++;
+          }
+          if (node.name) {
+            this.globalEnv.define(node.name, enumScope, { isConst: true, type: 'enum' });
           }
         } else if (node.type === 'LibInstanceDecl') {
           const evaluatedArgs = [];
@@ -1581,8 +1894,8 @@
         }
       }
 
-      const setupFn = this.functions.get('setup');
-      const loopFn = this.functions.get('loop');
+      const setupFn = this._resolveUserFunc('setup', 0);
+      const loopFn = this._resolveUserFunc('loop', 0);
       if (!setupFn && !loopFn) {
         throw new DA.McuError(1, 'Programda setup() veya loop() fonksiyonu bulunamadı.', 'runtime');
       }
@@ -1601,30 +1914,15 @@
       }
     }
 
-    *_callUserFunc(fnNode, args, callLine) {
+    *_callUserFunc(fnNode, args, callLine, argNodes, callerEnv) {
       if (this._callDepth >= MAX_CALL_DEPTH) {
         throw new DA.McuError(callLine, `Satır ${callLine}: Sonsuz özyineleme (yığın taşması, maksimum derinlik ${MAX_CALL_DEPTH}) tespit edildi.`, 'runtime');
       }
       this._callDepth++;
       const fnEnv = new Env(this.globalEnv);
+      let writeBacks = null;
       try {
-        for (let i = 0; i < fnNode.params.length; i++) {
-          const p = fnNode.params[i];
-          let val;
-          if (i < args.length) {
-            val = args[i];
-          } else if (p.defaultVal) {
-            val = yield* this._evalExpr(p.defaultVal, fnEnv);
-          } else {
-            val = defaultForType(p.typeSpec.base);
-          }
-          if (val && val.__isStruct && !p.isRef) {
-            val = Object.assign({}, val);
-          } else if (!p.isArray && !p.ptrDepth && !(fnNode.templateParams && fnNode.templateParams.includes(p.typeSpec.base))) {
-            val = coerceType(val, p.typeSpec.base);
-          }
-          fnEnv.define(p.name, val, { type: p.typeSpec.base, isArray: p.isArray });
-        }
+        writeBacks = yield* this._bindCallParams(fnNode.params, args, argNodes, callerEnv, fnEnv, fnNode.templateParams);
         const sig = yield* this._execBlock(fnNode.body, fnEnv);
         if (sig && sig.signal === 'return') {
           if (fnNode.returnType.base === 'void') return undefined;
@@ -1638,6 +1936,7 @@
         }
         return undefined;
       } finally {
+        this._applyWriteBacks(writeBacks, fnEnv);
         this._callDepth--;
       }
     }
@@ -1665,8 +1964,14 @@
       const tBase = node.typeSpec.base;
       const isStruct = !!(node.typeSpec.isStruct || this.structs.has(tBase));
       const isClass = !!(node.typeSpec.isClass || this.classes.has(tBase));
+      const isStaticLocal = !!(node.typeSpec.isStatic && env !== this.globalEnv);
       for (const d of node.decls) {
         this._lastLine = d.line;
+        const staticKey = isStaticLocal ? `${d.line}:${d.name}` : null;
+        if (staticKey && this._staticLocals.has(staticKey)) {
+          env.vars[d.name] = this._staticLocals.get(staticKey);
+          continue;
+        }
         const ptrDepth = d.ptrDepth != null ? d.ptrDepth : (node.typeSpec.ptrDepth || 0);
         if (ptrDepth > 0 && d.dims.length === 0) {
           let val = null;
@@ -1675,6 +1980,7 @@
             if (Array.isArray(val)) val = this._allocPtr('arr', val, 0, tBase);
           }
           env.define(d.name, val, { type: tBase, isConst: node.typeSpec.isConst, ptrDepth });
+          if (staticKey) this._staticLocals.set(staticKey, env.vars[d.name]);
           continue;
         }
         if (d.dims.length > 0) {
@@ -1719,11 +2025,11 @@
           if (d.ctorArgs) {
             const evArgs = [];
             for (const a of d.ctorArgs) evArgs.push(yield* this._evalExpr(a, env));
-            val = yield* this._instantiateClass(tBase, evArgs, env, d.line);
+            val = yield* this._instantiateClass(tBase, evArgs, env, d.line, node.typeSpec.templateArgs);
           } else if (d.init) {
             val = yield* this._evalExpr(d.init, env);
           } else {
-            val = yield* this._instantiateClass(tBase, [], env, d.line);
+            val = yield* this._instantiateClass(tBase, [], env, d.line, node.typeSpec.templateArgs);
           }
           env.define(d.name, val, { type: tBase, isConst: node.typeSpec.isConst });
         } else if (isStruct) {
@@ -1745,6 +2051,7 @@
           }
           env.define(d.name, val, { type: tBase, isConst: node.typeSpec.isConst });
         }
+        if (staticKey) this._staticLocals.set(staticKey, env.vars[d.name]);
       }
     }
 
@@ -1778,7 +2085,7 @@
         case 'ClassInstanceDecl': {
           const args = [];
           for (const a of stmt.args) args.push(yield* this._evalExpr(a, env));
-          const inst = yield* this._instantiateClass(stmt.className, args, env, stmt.line);
+          const inst = yield* this._instantiateClass(stmt.className, args, env, stmt.line, stmt.templateArgs);
           env.define(stmt.name, inst, { type: stmt.className });
           return null;
         }
@@ -1866,6 +2173,22 @@
           }
           return null;
         }
+        case 'ForOf': {
+          const iter = yield* this._evalExpr(stmt.iterable, env);
+          const list = Array.isArray(iter) ? iter : (typeof iter === 'string' ? iter.split('').map(c => c.charCodeAt(0)) : []);
+          for (let i = 0; i < list.length && this.running; i++) {
+            const loopEnv = new Env(env);
+            const tBase = stmt.typeSpec ? stmt.typeSpec.base : 'auto';
+            const val = (tBase === 'auto') ? list[i] : coerceType(list[i], tBase);
+            loopEnv.define(stmt.varName, val, { type: tBase });
+            const sig = yield* this._execStmt(stmt.body, loopEnv);
+            if (sig) {
+              if (sig.signal === 'break') break;
+              if (sig.signal !== 'continue') return sig;
+            }
+          }
+          return null;
+        }
         case 'Switch': {
           const val = yield* this._evalExpr(stmt.discriminant, env);
           let matched = false;
@@ -1938,10 +2261,85 @@
       if (ptr.kind === 'obj' || ptr.kind === 'builtin') {
         return {
           get: () => ptr.target,
-          set: (v) => { ptr.target = v; }
+          set: (v) => {
+            if (ptr.target && v && (ptr.target.__isStruct || ptr.target.__isObj) && typeof v === 'object') {
+              Object.assign(ptr.target, v);
+            } else {
+              ptr.target = v;
+            }
+          }
         };
       }
       throw new DA.McuError(line, `Satır ${line}: İşaretçi çözümlenemedi.`, 'runtime');
+    }
+
+    _isFloatExpr(node, env) {
+      if (!node) return false;
+      if (node.type === 'Literal') return !!node.isFloat;
+      if (node.type === 'Cast') return node.targetType === 'float' || node.targetType === 'double';
+      if (node.type === 'Ident') {
+        const entry = env && env.lookup(node.name);
+        return !!(entry && (entry.type === 'float' || entry.type === 'double'));
+      }
+      if (node.type === 'Unary') return this._isFloatExpr(node.arg, env);
+      if (node.type === 'Binary') {
+        if (['==', '!=', '<', '<=', '>', '>=', '&&', '||', '&', '|', '^', '<<', '>>'].includes(node.op)) return false;
+        return this._isFloatExpr(node.left, env) || this._isFloatExpr(node.right, env);
+      }
+      if (node.type === 'Ternary') return this._isFloatExpr(node.consequent, env) || this._isFloatExpr(node.alternate, env);
+      if (node.type === 'Index') {
+        if (node.object && node.object.type === 'Ident') {
+          const entry = env && env.lookup(node.object.name);
+          if (entry && (entry.type === 'float' || entry.type === 'double')) return true;
+        }
+        return false;
+      }
+      if (node.type === 'Member' || node.type === 'ArrowMember') {
+        const objNode = node.object;
+        if (objNode && objNode.type === 'Ident') {
+          const entry = env && env.lookup(objNode.name);
+          if (entry) {
+            const st = this.structs.get(entry.type);
+            if (st) {
+              const f = st.fields.find(x => x.name === node.prop);
+              if (f && (f.typeSpec.base === 'float' || f.typeSpec.base === 'double')) return true;
+            }
+            const cls = this.classes.get(entry.type);
+            if (cls) {
+              const f = cls.fields.find(x => x.name === node.prop);
+              if (f && (f.typeSpec.base === 'float' || f.typeSpec.base === 'double')) return true;
+            }
+          }
+        }
+        return false;
+      }
+      if (node.type === 'Call') {
+        if (node.callee.type === 'Ident') {
+          const fn = this._resolveUserFunc(node.callee.name, node.args ? node.args.length : 0);
+          if (fn && fn.returnType && (fn.returnType.base === 'float' || fn.returnType.base === 'double')) return true;
+          if (['sqrt', 'pow', 'sin', 'cos', 'tan', 'atof'].includes(node.callee.name)) return true;
+        } else if (node.callee.type === 'Member' || node.callee.type === 'ArrowMember') {
+          if (['readTemperature', 'readHumidity', 'readPressure', 'readAltitude', 'getTempCByIndex', 'getTempFByIndex', 'parseFloat', 'toFloat', 'getFloat'].includes(node.callee.prop)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    _isCharExpr(node, env) {
+      if (!node) return false;
+      if (node.type === 'Literal') return !!node.isChar;
+      if (node.type === 'Cast') return node.targetType === 'char' && !node.ptrDepth;
+      if (node.type === 'Ident') {
+        const entry = env && env.lookup(node.name);
+        return !!(entry && entry.type === 'char' && !entry.isArray && !entry.ptrDepth);
+      }
+      if (node.type === 'Index' && node.object && node.object.type === 'Ident') {
+        const entry = env && env.lookup(node.object.name);
+        return !!(entry && entry.type === 'char');
+      }
+      return false;
     }
 
     *_evalLValue(node, env) {
@@ -2098,11 +2496,20 @@
         case 'Cast': {
           const v = yield* this._evalExpr(node.expr, env);
           if (node.ptrDepth > 0) return v;
-          if (node.targetType === 'String' && node.extraArgs && node.extraArgs.length > 0) {
-            const fmt = yield* this._evalExpr(node.extraArgs[0], env);
-            return formatNumberPrint(v, fmt);
+          if (node.targetType === 'String') {
+            if (node.extraArgs && node.extraArgs.length > 0) {
+              const fmt = yield* this._evalExpr(node.extraArgs[0], env);
+              return formatNumberPrint(v, fmt, this._isCharExpr(node.expr, env));
+            }
+            return formatNumberPrint(v, undefined, this._isCharExpr(node.expr, env));
           }
           return coerceType(v, node.targetType);
+        }
+
+        case 'CommaExpr': {
+          let last = 0;
+          for (const ex of node.exprs) last = yield* this._evalExpr(ex, env);
+          return last;
         }
 
         case 'Sizeof': {
@@ -2111,9 +2518,20 @@
             const t = node.target.typeName;
             if (t === 'char' || t === 'byte' || t === 'uint8_t' || t === 'int8_t' || t === 'bool') return 1;
             if (t === 'short' || t === 'uint16_t' || t === 'int16_t') return 2;
+            const st = this.structs.get(t);
+            if (st) return Math.max(4, st.fields.length * 4);
             return 4;
           }
-          const val = yield* this._evalExpr(node.target.expr, env);
+          const targetNode = node.target.expr;
+          if (targetNode && targetNode.type === 'Ident') {
+            const entry = env.lookup(targetNode.name);
+            if (entry && Array.isArray(entry.value)) {
+              const elSz = (entry.type === 'char' || entry.type === 'byte' || entry.type === 'uint8_t' || entry.type === 'int8_t' || entry.type === 'bool') ? 1
+                : ((entry.type === 'short' || entry.type === 'uint16_t' || entry.type === 'int16_t') ? 2 : 4);
+              return entry.value.length * elSz;
+            }
+          }
+          const val = yield* this._evalExpr(targetNode, env);
           if (Array.isArray(val)) return val.length * 4;
           if (typeof val === 'string') return val.length + 1;
           return 4;
@@ -2155,8 +2573,14 @@
             return nextPtr;
           }
           let res;
-          if (node.op === '+=') res = (typeof cur === 'string' || typeof rhs === 'string') ? (String(cur) + String(rhs)) : (cur + rhs);
-          else if (node.op === '-=') res = cur - rhs;
+          if (node.op === '+=') {
+            if (typeof cur === 'string' || typeof rhs === 'string') {
+              const rStr = formatNumberPrint(rhs, undefined, this._isCharExpr(node.right, env));
+              res = formatNumberPrint(cur, undefined, this._isCharExpr(node.left, env)) + rStr;
+            } else {
+              res = cur + rhs;
+            }
+          } else if (node.op === '-=') res = cur - rhs;
           else if (node.op === '*=') res = cur * rhs;
           else if (node.op === '/=') {
             if (Number(rhs) === 0) throw new DA.McuError(node.line, `Satır ${node.line}: Sıfıra bölme hatası.`, 'runtime');
@@ -2214,12 +2638,16 @@
           }
 
           switch (node.op) {
-            case '+': return (typeof l === 'string' || typeof r === 'string') ? (formatNumberPrint(l) + formatNumberPrint(r)) : (l + r);
+            case '+':
+              if (typeof l === 'string' || typeof r === 'string') {
+                return formatNumberPrint(l, undefined, this._isCharExpr(node.left, env)) + formatNumberPrint(r, undefined, this._isCharExpr(node.right, env));
+              }
+              return l + r;
             case '-': return l - r;
             case '*': return l * r;
             case '/':
               if (Number(r) === 0) throw new DA.McuError(node.line, `Satır ${node.line}: Sıfıra bölme hatası.`, 'runtime');
-              return (Number.isInteger(l) && Number.isInteger(r) && !node.left.isFloat && !node.right.isFloat)
+              return (Number.isInteger(l) && Number.isInteger(r) && !this._isFloatExpr(node.left, env) && !this._isFloatExpr(node.right, env))
                 ? Math.trunc(l / r) : (l / r);
             case '%':
               if (Number(r) === 0) throw new DA.McuError(node.line, `Satır ${node.line}: Sıfıra mod alma hatası.`, 'runtime');
@@ -2300,7 +2728,7 @@
           const args = [];
           for (const a of node.args) args.push(yield* this._evalExpr(a, env));
 
-          // Statik / kapsam çağrısı: BLEDevice::init(...), MyClass::statikMetot(...)
+          // Statik / kapsam çağrısı: BLEDevice::init(...), BaseClass::method(...)
           if (node.callee.type === 'ScopeAccess') {
             const scopeObj = yield* this._evalExpr(node.callee.object, env);
             const prop = node.callee.prop;
@@ -2310,7 +2738,16 @@
             if (scopeObj && scopeObj.__isClassRef && this.classes.has(scopeObj.name)) {
               const cls = this.classes.get(scopeObj.name);
               const m = cls.methods.find(x => x.name === prop);
-              if (m) return yield* this._callUserFunc(m, args, node.line);
+              if (m) {
+                let curEnv = env;
+                let boundInst = null;
+                while (curEnv) {
+                  if (curEnv.__boundInstance) { boundInst = curEnv.__boundInstance; break; }
+                  curEnv = curEnv.parent;
+                }
+                if (boundInst) return yield* this._callClassMethod(boundInst, m, args, node.line, node.args, env);
+                return yield* this._callUserFunc(m, args, node.line, node.args, env);
+              }
             }
             throw new DA.McuError(node.line, `Satır ${node.line}: Tanımsız kapsam çağrısı: '::${prop}()'.`, 'runtime');
           }
@@ -2324,41 +2761,97 @@
             const method = node.callee.prop;
             if (typeof obj === 'string') {
               const res = this._callStringMethod(obj, method, args, node.line);
-              if (['trim', 'toUpperCase', 'toLowerCase', 'concat', 'replace'].includes(method) && node.callee.object.type === 'Ident') {
-                const entry = env.lookup(node.callee.object.name);
-                if (entry && !entry.isConst) entry.value = res;
+              if (['trim', 'toUpperCase', 'toLowerCase', 'concat', 'replace', 'remove', 'setCharAt'].includes(method)) {
+                try {
+                  const lv = yield* this._evalLValue(node.callee.object, env);
+                  lv.set(res);
+                } catch (_) {}
               }
               return res;
             }
             if (obj && obj.__isObj && obj.__methods && obj.__methods[method]) {
-              return yield* this._callClassMethod(obj, obj.__methods[method], args, node.line);
+              return yield* this._callClassMethod(obj, obj.__methods[method], args, node.line, node.args, env);
             }
             if (obj && obj.__isBuiltinObj && typeof obj[method] === 'function') {
-              return obj[method].apply(obj, args);
+              if ((method === 'print' || method === 'println') && node.args.length >= 1) {
+                obj.__nextArgIsChar = this._isCharExpr(node.args[0], env);
+              }
+              const ret = obj[method].apply(obj, args);
+              if (method === 'get' && node.callee.object.type === 'Ident' && node.callee.object.name === 'EEPROM' && node.args.length >= 2) {
+                try {
+                  const lv = yield* this._evalLValue(node.args[1], env);
+                  lv.set(ret);
+                } catch (_) {}
+              }
+              return ret;
             }
             throw new DA.McuError(node.line, `Satır ${node.line}: Tanımsız metot çağrısı: '${node.callee.type === 'ArrowMember' ? '->' : '.'}${method}()'.`, 'runtime');
           }
 
           if (node.callee.type === 'Ident') {
             const fnName = node.callee.name;
+            if ((fnName === 'bitSet' || fnName === 'bitClear' || fnName === 'bitWrite') && node.args.length >= 2) {
+              const cur = Math.trunc(Number(args[0]) || 0);
+              const bit = Math.trunc(Number(args[1]) || 0);
+              const nextVal = fnName === 'bitSet'
+                ? (cur | (1 << bit))
+                : (fnName === 'bitClear' ? (cur & ~(1 << bit)) : (isTruthy(args[2]) ? (cur | (1 << bit)) : (cur & ~(1 << bit))));
+              try {
+                const lv = yield* this._evalLValue(node.args[0], env);
+                lv.set(nextVal);
+              } catch (_) {}
+              return nextVal;
+            }
+            if (fnName === 'sprintf' || fnName === 'snprintf') {
+              const isSn = fnName === 'snprintf';
+              const maxLen = isSn ? Math.max(0, Math.trunc(Number(args[1]) || 0)) : 4096;
+              const fmtStr = isSn ? args[2] : args[1];
+              const fmtArgs = isSn ? args.slice(3) : args.slice(2);
+              const formatted = formatPrintf(fmtStr, fmtArgs);
+              const written = isSn && maxLen > 0 ? formatted.slice(0, maxLen - 1) : (isSn ? '' : formatted);
+              const dst = args[0];
+              if (Array.isArray(dst)) {
+                for (let k = 0; k < written.length && k < dst.length; k++) dst[k] = written.charCodeAt(k);
+                if (written.length < dst.length) dst[written.length] = 0;
+                else if (dst.length > 0) dst[dst.length - 1] = 0;
+              } else if (dst && dst.__isPtr && dst.kind === 'arr') {
+                for (let k = 0; k < written.length && (dst.offset + k) < dst.target.length; k++) {
+                  dst.target[dst.offset + k] = written.charCodeAt(k);
+                }
+                const endIdx = dst.offset + written.length;
+                if (endIdx < dst.target.length) dst.target[endIdx] = 0;
+              } else {
+                try {
+                  const lv = yield* this._evalLValue(node.args[0], env);
+                  lv.set(written);
+                } catch (_) {}
+              }
+              return formatted.length;
+            }
+
             // Lambda veya fonksiyon işaretçisi değişkeni mi?
             const entry = env.lookup(fnName);
             if (entry && entry.value) {
-              if (entry.value.__isLambda) return yield* this._callLambda(entry.value, args, node.line);
+              if (entry.value.__isLambda) return yield* this._callLambda(entry.value, args, node.line, node.args, env);
               if (entry.value.__isFuncRef && this.functions.has(entry.value.name)) {
-                return yield* this._callUserFunc(this.functions.get(entry.value.name), args, node.line);
+                const fn = this._resolveUserFunc(entry.value.name, args.length);
+                if (fn) return yield* this._callUserFunc(fn, args, node.line, node.args, env);
               }
             }
             // Sınıf metodu içinden başka bir metot çağrısı mı?
             let curEnv = env;
             while (curEnv) {
               if (curEnv.__boundInstance && curEnv.__boundInstance.__methods && curEnv.__boundInstance.__methods[fnName]) {
-                return yield* this._callClassMethod(curEnv.__boundInstance, curEnv.__boundInstance.__methods[fnName], args, node.line);
+                return yield* this._callClassMethod(curEnv.__boundInstance, curEnv.__boundInstance.__methods[fnName], args, node.line, node.args, env);
               }
               curEnv = curEnv.parent;
             }
             if (this.functions.has(fnName)) {
-              return yield* this._callUserFunc(this.functions.get(fnName), args, node.line);
+              const fn = this._resolveUserFunc(fnName, args.length);
+              if (fn) return yield* this._callUserFunc(fn, args, node.line, node.args, env);
+            }
+            if (this.classes.has(fnName)) {
+              return yield* this._instantiateClass(fnName, args, env, node.line);
             }
             return yield* this._callBuiltinFunc(fnName, args, node.line);
           }
@@ -2366,7 +2859,7 @@
           // Doğrudan lambda çağrısı: ([](int x){ return x+1; })(5)
           const calleeVal = yield* this._evalExpr(node.callee, env);
           if (calleeVal && calleeVal.__isLambda) {
-            return yield* this._callLambda(calleeVal, args, node.line);
+            return yield* this._callLambda(calleeVal, args, node.line, node.args, env);
           }
 
           throw new DA.McuError(node.line, `Satır ${node.line}: Geçersiz fonksiyon çağrısı.`, 'runtime');
@@ -2545,7 +3038,8 @@
           const core = name === 'xTaskCreatePinnedToCore' ? (Number(args[6]) || 0) : 0;
           let gen = null;
           if (fnRef && fnRef.__isFuncRef && this.functions.has(fnRef.name)) {
-            gen = this._callUserFunc(this.functions.get(fnRef.name), [taskParam], line);
+            const taskFn = this._resolveUserFunc(fnRef.name, 1);
+            if (taskFn) gen = this._callUserFunc(taskFn, [taskParam], line);
           } else if (fnRef && fnRef.__isLambda) {
             gen = this._callLambda(fnRef, [taskParam], line);
           }
@@ -2590,7 +3084,13 @@
         case 'xQueueSendToBack': {
           const q = args[0];
           const itemPtr = args[1];
-          if (!q || !q.__isQueue || q.items.length >= q.maxLen) return 0;
+          const waitTicks = Math.max(0, Number(args[2]) || 0);
+          if (!q || !q.__isQueue) return 0;
+          const deadline = waitTicks >= 0xffffff00 ? Infinity : (this.virtualTimeMs + waitTicks);
+          while (this.running && q.items.length >= q.maxLen && this.virtualTimeMs < deadline) {
+            yield { type: 'delay', ms: 1 };
+          }
+          if (q.items.length >= q.maxLen) return 0;
           const val = (itemPtr && itemPtr.__isPtr) ? this._derefLValue(itemPtr, line).get() : itemPtr;
           q.items.push((val && val.__isStruct) ? Object.assign({}, val) : val);
           return 1; // pdTRUE
@@ -2598,7 +3098,13 @@
         case 'xQueueReceive': {
           const q = args[0];
           const outPtr = args[1];
-          if (!q || !q.__isQueue || q.items.length === 0) return 0;
+          const waitTicks = Math.max(0, Number(args[2]) || 0);
+          if (!q || !q.__isQueue) return 0;
+          const deadline = waitTicks >= 0xffffff00 ? Infinity : (this.virtualTimeMs + waitTicks);
+          while (this.running && q.items.length === 0 && this.virtualTimeMs < deadline) {
+            yield { type: 'delay', ms: 1 };
+          }
+          if (q.items.length === 0) return 0;
           const val = q.items.shift();
           if (outPtr && outPtr.__isPtr) {
             this._derefLValue(outPtr, line).set(val);
@@ -2615,7 +3121,13 @@
           return { __isBuiltinObj: true, __isSem: true, count: 0, max: 1 };
         case 'xSemaphoreTake': {
           const s = args[0];
-          if (!s || !s.__isSem || s.count <= 0) return 0;
+          const waitTicks = Math.max(0, Number(args[1]) || 0);
+          if (!s || !s.__isSem) return 0;
+          const deadline = waitTicks >= 0xffffff00 ? Infinity : (this.virtualTimeMs + waitTicks);
+          while (this.running && s.count <= 0 && this.virtualTimeMs < deadline) {
+            yield { type: 'delay', ms: 1 };
+          }
+          if (s.count <= 0) return 0;
           s.count--;
           return 1;
         }
@@ -2701,6 +3213,15 @@
           if (!pid) return 0;
           const dev = this.simulator.findDeviceOnPin(circuit, this.boardId, pid, 'hcsr04', 'ECHO');
           if (dev) {
+            const nl = this.simulator.state.netlist;
+            const netV = this.simulator.state.netVoltages || {};
+            if (nl) {
+              const vccNet = nl.pinToNet.get(`${dev.id}:VCC`);
+              const gndNet = nl.pinToNet.get(`${dev.id}:GND`);
+              const vVcc = vccNet != null ? netV[vccNet] : null;
+              const vGnd = gndNet != null ? netV[gndNet] : null;
+              if (vVcc == null || vGnd == null || (vVcc - vGnd) < 2.5) return 0;
+            }
             const distCm = Number(dev.props && dev.props.distanceCm != null ? dev.props.distanceCm : 45);
             return Math.round(distCm * 58.31);
           }
@@ -2720,12 +3241,13 @@
           if (dataPin && bs && bs.pinStates[dataPin]) bs.pinStates[dataPin].value = val & 1;
           if (clockPin && bs && bs.pinStates[clockPin]) bs.pinStates[clockPin].value = 0;
           if (dataPin && this.simulator.onShiftOutByte) {
-            this.simulator.onShiftOutByte(circuit, this.boardId, dataPin, val);
+            this.simulator.onShiftOutByte(circuit, this.boardId, dataPin, val, clockPin);
           }
           return;
         }
 
         // Matematik & Yardımcı Arduino Fonksiyonları
+        case 'F': return String(args[0] == null ? '' : args[0]);
         case 'map': {
           const [x, inMin, inMax, outMin, outMax] = args.map(Number);
           if (inMax === inMin) return outMin;

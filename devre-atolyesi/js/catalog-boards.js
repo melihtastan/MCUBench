@@ -833,6 +833,8 @@
         if (p.pwm) pwmPins.push(p.gpio);
       }
     }
+    gpioMap[25] = 'GP25';
+    aliasMap.GP25 = 25;
 
     registerBoard({
       type: 'rpi_pico',
