@@ -69,18 +69,21 @@
 
       if (catEl) {
         catEl.innerHTML = '';
+        const sel = document.createElement('select');
+        sel.className = 'cat-select';
+        sel.setAttribute('aria-label', 'Kategori filtresi');
         for (const cat of DA.CATEGORIES) {
-          const btn = document.createElement('button');
-          btn.className = 'cat-pill' + (cat.id === this.activeCategory ? ' active' : '');
-          btn.textContent = cat.label;
-          btn.addEventListener('click', () => {
-            this.activeCategory = cat.id;
-            catEl.querySelectorAll('.cat-pill').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            this._renderLibraryList();
-          });
-          catEl.appendChild(btn);
+          const opt = document.createElement('option');
+          opt.value = cat.id;
+          opt.textContent = cat.label;
+          if (cat.id === this.activeCategory) opt.selected = true;
+          sel.appendChild(opt);
         }
+        sel.addEventListener('change', () => {
+          this.activeCategory = sel.value;
+          this._renderLibraryList();
+        });
+        catEl.appendChild(sel);
       }
 
       if (searchEl) {
@@ -165,10 +168,34 @@
         else this.startSimulation(true);
       });
 
+      // Tema değiştirici (Açık Mühendislik Tezgahı / Nötr Karbon Koyu)
+      const themeBtn = document.getElementById('btn-theme-toggle');
+      const applyTheme = (mode) => {
+        const next = mode === 'dark' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('devre_atolyesi_theme', next); } catch (_) {}
+        if (themeBtn) {
+          themeBtn.innerHTML = next === 'dark'
+            ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>'
+            : '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.8A5.6 5.6 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3z"/></svg>';
+        }
+        if (this.view3d && this.view3d.active) this.view3d.render();
+      };
+      try {
+        const savedTheme = localStorage.getItem('devre_atolyesi_theme');
+        if (savedTheme === 'dark' || savedTheme === 'light') applyTheme(savedTheme);
+      } catch (_) {}
+      themeBtn?.addEventListener('click', () => {
+        const cur = document.documentElement.getAttribute('data-theme') || 'light';
+        applyTheme(cur === 'light' ? 'dark' : 'light');
+      });
+
       document.getElementById('btn-audio-toggle')?.addEventListener('click', (e) => {
         this.simulator.audioEnabled = !this.simulator.audioEnabled;
         e.currentTarget.classList.toggle('active', this.simulator.audioEnabled);
-        e.currentTarget.textContent = this.simulator.audioEnabled ? '🔊' : '🔇';
+        e.currentTarget.innerHTML = this.simulator.audioEnabled
+          ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.8L8.8 3.5v9l-3.5-2.7H2.5z"/><path d="M11.3 5.5a3.6 3.6 0 0 1 0 5M13 3.8a6 6 0 0 1 0 8.4"/></svg>'
+          : '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.8L8.8 3.5v9l-3.5-2.7H2.5z"/><path d="M11.2 6l2.6 4m0-4l-2.6 4"/></svg>';
       });
 
       // 3D Masaüstü Görünümü
@@ -424,6 +451,8 @@
       const titleEl = document.getElementById('project-title');
       if (titleEl) titleEl.textContent = this.projectName;
       this.recomputeNetlist();
+      if (DA.virtualNet) DA.virtualNet.reset();
+      if (DA.virtualBLE) DA.virtualBLE.reset();
       this.editor.clearSerial();
       this.editor.clearConsole();
       this.editor.syncWithCircuit();
@@ -716,7 +745,9 @@
     _updateSimButtons() {
       const btn = document.getElementById('btn-sim-toggle');
       if (btn) {
-        btn.textContent = this.simulator.running ? '⏹ Durdur' : '▶ Başlat';
+        btn.innerHTML = this.simulator.running
+          ? '<svg viewBox="0 0 16 16" width="11" height="11" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5"/></svg><span>Durdur</span>'
+          : '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M4 2.8v10.4L13 8z"/></svg><span>Başlat</span>';
         btn.classList.toggle('running', this.simulator.running);
       }
       this.editor.setRunningUI(this.simulator.running);
@@ -1134,8 +1165,8 @@
       for (const w of warns) {
         const card = document.createElement('div');
         card.className = 'warn-card ' + w.severity;
-        const icon = w.severity === 'error' ? '⛔' : (w.severity === 'warning' ? '⚠️' : 'ℹ️');
-        card.innerHTML = `<div class="warn-code">${icon} ${DA.escapeHtml(w.code)}</div><div class="warn-msg">${DA.escapeHtml(w.message)}</div>`;
+        const tag = w.severity === 'error' ? 'HATA' : (w.severity === 'warning' ? 'UYARI' : 'BİLGİ');
+        card.innerHTML = `<div class="warn-code">[${tag}] ${DA.escapeHtml(w.code)}</div><div class="warn-msg">${DA.escapeHtml(w.message)}</div>`;
         card.addEventListener('click', () => {
           if (w.netId) this.canvas.highlightedNetId = w.netId;
           if (w.compIds && w.compIds.length) {
@@ -1174,7 +1205,7 @@
           if (!nsKeys.length) return '<div class="vlab-empty">Henüz Preferences (NVS) kaydı yok.</div>';
           return nsKeys.map(ns => {
             const entries = Object.entries(fs.nvs[ns] || {}).map(([k, v]) => `<div><code>${DA.escapeHtml(k)}</code> = <strong>${DA.escapeHtml(String(v))}</strong></div>`).join('');
-            return `<div class="vlab-file-item"><div class="vlab-file-head">📦 [${DA.escapeHtml(ns)}]</div><div class="vlab-file-body">${entries || '(boş)'}</div></div>`;
+            return `<div class="vlab-file-item"><div class="vlab-file-head">[${DA.escapeHtml(ns)}]</div><div class="vlab-file-body">${entries || '(boş)'}</div></div>`;
           }).join('');
         }
         const files = fs.list(mount);
@@ -1182,7 +1213,7 @@
         return files.map(f => `
           <div class="vlab-file-item">
             <div class="vlab-file-head">
-              <span>📄 ${DA.escapeHtml(f.path)}</span>
+              <span>${DA.escapeHtml(f.path)}</span>
               <span class="vlab-size">${f.size} B</span>
             </div>
             <pre class="vlab-file-body">${DA.escapeHtml(f.content.slice(0, 600))}${f.content.length > 600 ? '\n...' : ''}</pre>
@@ -1217,16 +1248,15 @@
         `;
       })();
 
-      // Güvenli HTML önizleme (script etiketlerini temizle, link/butonları yakala)
       const safePreviewHtml = resp
         ? (resp.mime && resp.mime.includes('html')
           ? String(resp.body || '').replace(/<script[\s\S]*?<\/script>/gi, '')
           : `<pre style="margin:0;white-space:pre-wrap;font-size:11px;">${DA.escapeHtml(resp.body || '')}</pre>`)
-        : `<div class="vlab-empty">${srvActive ? 'ESP Web Sunucusu çalışıyor! Yukarıdan <strong>Git</strong> düğmesine tıklayarak sayfayı açın.' : 'Çalışan ESP WebServer yok. Örnek 20\'yi açıp simülasyonu başlatın veya <code>http://api.local/weather</code> deneyin.'}</div>`;
+        : `<div class="vlab-empty">${srvActive ? 'ESP Web Sunucusu çalışıyor. Yukarıdan <strong>Git</strong> düğmesine tıklayarak sayfayı açın.' : 'Çalışan ESP WebServer yok. Örnek 20\'yi açıp simülasyonu başlatın veya <code>http://api.local/weather</code> deneyin.'}</div>`;
 
       pane.innerHTML = `
         <div class="vlab-card">
-          <div class="vlab-title">🌐 Dahili Mini Tarayıcı &amp; Wi-Fi</div>
+          <div class="vlab-title"><span>Dahili Mini Tarayıcı &amp; Wi-Fi</span></div>
           <div style="margin-bottom:6px;">${wifiBadge}</div>
           <div class="vlab-urlbar">
             <input id="vlab-url-input" class="da-input" type="text" value="${DA.escapeHtml(this._vlabUrl)}" placeholder="http://192.168.4.1/" />
@@ -1237,14 +1267,14 @@
         </div>
 
         <div class="vlab-card">
-          <div class="vlab-title">📶 Sanal BLE Tarayıcı (GATT)</div>
+          <div class="vlab-title"><span>Sanal BLE Tarayıcı (GATT)</span></div>
           ${bleHtml}
         </div>
 
         <div class="vlab-card">
           <div class="vlab-title">
-            <span>💾 Sanal Dosya Sistemi &amp; NVS</span>
-            <button id="vlab-fs-reset" class="tb-btn" style="padding:1px 6px;font-size:10px;">Sıfırla</button>
+            <span>Sanal Dosya Sistemi &amp; NVS</span>
+            <button id="vlab-fs-reset" class="tb-btn mini-btn">Sıfırla</button>
           </div>
           <div class="vlab-mount-bar">
             <button class="tb-btn vlab-mount-btn ${mount === 'sd' ? 'active' : ''}" data-mount="sd">SD</button>

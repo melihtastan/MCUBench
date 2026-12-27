@@ -39,11 +39,11 @@
       this.svg.innerHTML = `
         <defs>
           <pattern id="da-grid-small" width="10" height="10" patternUnits="userSpaceOnUse">
-            <path d="M 10 0 L 0 0 0 10" fill="none" stroke="rgba(148,163,184,0.08)" stroke-width="0.6"/>
+            <circle class="grid-dot" cx="0.6" cy="0.6" r="0.65"/>
           </pattern>
           <pattern id="da-grid-large" width="100" height="100" patternUnits="userSpaceOnUse">
             <rect width="100" height="100" fill="url(#da-grid-small)"/>
-            <path d="M 100 0 L 0 0 0 100" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="1"/>
+            <path class="grid-cross" d="M 0 0 L 4 0 M 0 0 L 0 4 M 96 0 L 100 0 M 0 96 L 0 100" fill="none" stroke-width="0.9"/>
           </pattern>
         </defs>
         <rect id="da-bg-grid" x="-20000" y="-20000" width="40000" height="40000" fill="url(#da-grid-large)"/>

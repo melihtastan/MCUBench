@@ -1,18 +1,23 @@
 <!DOCTYPE html>
-<html lang="tr">
+<html lang="tr" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Devre Atölyesi — Elektronik &amp; Mikrodenetleyici Simülatörü</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%2338bdf8' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%2322c55e'/%3E%3C/svg%3E" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2314181f'/%3E%3Cpath d='M8 22h6l4-12h6' fill='none' stroke='%23ffffff' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='8' cy='22' r='2.5' fill='%23117a53'/%3E%3Ccircle cx='24' cy='10' r='2.5' fill='%231c56e0'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="css/styles.css" />
 </head>
 <body>
   <div class="studio-shell">
     <!-- ÜST ARAÇ ÇUBUĞU -->
     <header class="topbar">
-      <div class="brand" title="Devre Atölyesi — Tamamen Çevrimdışı Elektronik ve Arduino/ESP Simülatörü">
-        <span class="brand-dot"></span>
+      <div class="brand" title="Devre Atölyesi — Çevrimdışı SPICE, 3D ve Mikrodenetleyici Tasarım Stüdyosu">
+        <svg class="brand-mark" viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true">
+          <rect x="1.5" y="1.5" width="17" height="17" rx="3.5" stroke="currentColor" stroke-width="1.5"/>
+          <path d="M5 13.5h3.5l3-7H15" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="5" cy="13.5" r="1.6" fill="#117a53"/>
+          <circle cx="15" cy="6.5" r="1.6" fill="#1c56e0"/>
+        </svg>
         <span>Devre Atölyesi</span>
       </div>
 
@@ -32,36 +37,61 @@
       <div class="tb-sep"></div>
 
       <div class="tb-group">
-        <button id="btn-undo" class="tb-btn" title="Geri Al (Ctrl+Z)">↶</button>
-        <button id="btn-redo" class="tb-btn" title="Yinele (Ctrl+Y)">↷</button>
-        <button id="btn-rotate" class="tb-btn" title="90° Döndür (R)">⟳ 90°</button>
+        <button id="btn-undo" class="tb-btn icon-btn" title="Geri Al (Ctrl+Z)" aria-label="Geri Al">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5H10a3.5 3.5 0 1 1 0 7H7"/><path d="M6 4 3.5 6.5 6 9"/></svg>
+        </button>
+        <button id="btn-redo" class="tb-btn icon-btn" title="Yinele (Ctrl+Y)" aria-label="Yinele">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 6.5H6a3.5 3.5 0 1 0 0 7h3"/><path d="M10 4l2.5 2.5L10 9"/></svg>
+        </button>
+        <button id="btn-rotate" class="tb-btn" title="90° Döndür (R)">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.5-3.5"/><path d="M13 2.5v3h-3"/></svg>
+          <span>90°</span>
+        </button>
         <button id="btn-duplicate" class="tb-btn" title="Çoğalt (Ctrl+D)">Çoğalt</button>
-        <button id="btn-delete" class="tb-btn" title="Sil (Del)">Sil</button>
+        <button id="btn-delete" class="tb-btn danger-ghost" title="Sil (Del)">Sil</button>
       </div>
 
       <div class="tb-sep"></div>
 
       <div class="tb-group">
-        <div id="wire-colors" class="wire-colors"></div>
+        <div id="wire-colors" class="wire-colors" title="Kablo rengi"></div>
         <button id="btn-wire-style" class="tb-btn" title="Kablo çizim şekli (Köşeli / Eğri)">Köşeli</button>
       </div>
 
       <div class="tb-sep"></div>
 
-      <div class="tb-group">
-        <button id="btn-zoom-out" class="tb-btn" title="Uzaklaştır">−</button>
+      <div class="tb-group zoom-group">
+        <button id="btn-zoom-out" class="tb-btn icon-btn" title="Uzaklaştır" aria-label="Uzaklaştır">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M3.5 8h9"/></svg>
+        </button>
         <span id="zoom-level" class="zoom-pill">100%</span>
-        <button id="btn-zoom-in" class="tb-btn" title="Yakınlaştır">+</button>
+        <button id="btn-zoom-in" class="tb-btn icon-btn" title="Yakınlaştır" aria-label="Yakınlaştır">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M8 3.5v9M3.5 8h9"/></svg>
+        </button>
         <button id="btn-zoom-fit" class="tb-btn" title="Devreyi ekrana sığdır">Sığdır</button>
       </div>
 
       <div style="flex:1"></div>
 
       <div class="tb-group">
-        <button id="btn-audio-toggle" class="tb-btn" title="Buzzer sesini aç/kapat">🔇</button>
-        <button id="btn-view-3d" class="tb-btn" title="Etkileşimli 3D Masaüstü Görünümü (Orbit/Zoom)">🧊 3D</button>
-        <button id="btn-code-toggle" class="tb-btn active" title="Kod ve Seri Monitör panelini aç/kapat">&lt;/&gt; Kod</button>
-        <button id="btn-sim-toggle" class="tb-btn sim-btn">▶ Başlat</button>
+        <button id="btn-theme-toggle" class="tb-btn icon-btn" title="Tema Değiştir (Açık Atölye / Koyu Karbon)" aria-label="Tema Değiştir">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.8A5.6 5.6 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3z"/></svg>
+        </button>
+        <button id="btn-audio-toggle" class="tb-btn icon-btn" title="Buzzer sesini aç/kapat" aria-label="Ses">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.8L8.8 3.5v9l-3.5-2.7H2.5z"/><path d="M11.2 6l2.6 4m0-4l-2.6 4"/></svg>
+        </button>
+        <button id="btn-view-3d" class="tb-btn" title="Etkileşimli 3D Masaüstü Görünümü (Orbit/Zoom)">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 1.8 13.8 5v6L8 14.2 2.2 11V5z"/><path d="M2.2 5 8 8.2 13.8 5M8 8.2v6"/></svg>
+          <span>3D</span>
+        </button>
+        <button id="btn-code-toggle" class="tb-btn active" title="Sağ Kod ve Seri Monitör panelini aç/kapat">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 3l-2 10"/></svg>
+          <span>Kod</span>
+        </button>
+        <button id="btn-sim-toggle" class="tb-btn sim-btn">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M4 2.8v10.4L13 8z"/></svg>
+          <span>Başlat</span>
+        </button>
       </div>
     </header>
 
@@ -70,13 +100,16 @@
       <!-- SOL PANEL: MALZEME KÜTÜPHANESİ -->
       <aside class="left-panel">
         <div class="panel-header">
-          <span>Malzeme Kütüphanesi</span>
-          <span id="lib-total-count" class="count-badge">0 parça</span>
+          <span>Bileşenler</span>
+          <span id="lib-total-count" class="count-badge">0</span>
         </div>
-        <div class="lib-search-wrap">
-          <input id="lib-search" class="da-input" type="search" placeholder="Türkçe / İngilizce ara (LED, ESP32, direnç...)" />
+        <div class="lib-controls">
+          <div class="search-field">
+            <svg class="search-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
+            <input id="lib-search" class="da-input search-input" type="search" placeholder="Ara (LED, ESP32, direnç...)" />
+          </div>
+          <div id="lib-categories" class="cat-bar"></div>
         </div>
-        <div id="lib-categories" class="cat-bar"></div>
         <div id="lib-list" class="lib-list"></div>
       </aside>
 
@@ -88,23 +121,25 @@
           <div id="view3d-overlay" class="view3d-overlay" style="display:none">
             <canvas id="canvas-3d"></canvas>
             <div class="hud-3d">
-              <span class="hud-3d-title">🧊 3D Masaüstü (Sürükle: Döndür • Tekerlek: Yakınlaştır • Shift+Sürükle: Kaydır)</span>
+              <span class="hud-3d-title">Sürükle: Döndür • Tekerlek: Zoom • Shift: Kaydır</span>
               <div class="hud-3d-btns">
                 <button class="tb-btn" data-cam3d="iso">İzometrik</button>
                 <button class="tb-btn" data-cam3d="top">Üstten</button>
                 <button class="tb-btn" data-cam3d="front">Önden</button>
-                <button class="tb-btn" data-cam3d="spin">⟳ Tur</button>
+                <button class="tb-btn" data-cam3d="spin">Tur</button>
                 <button id="btn-close-3d" class="tb-btn active">2D'ye Dön</button>
               </div>
             </div>
           </div>
           <div class="canvas-hint-bar">
-            <strong id="project-title">Devre Atölyesi</strong> • <span id="status-text">Hazır</span>
+            <strong id="project-title">Devre Atölyesi</strong>
+            <span class="hint-sep">/</span>
+            <span id="status-text">Hazır</span>
           </div>
         </div>
       </main>
 
-      <!-- SAĞ PANEL: ÖZELLİKLER, ETKİ PANELİ, AĞ/SD, NETLİST, UYARILAR -->
+      <!-- SAĞ DENETÇİ PANELİ: ÖZELLİK, ETKİ, AĞ/SD, NET, UYARI -->
       <aside class="right-panel">
         <div class="right-tabs">
           <button class="right-tab-btn active" data-tab="inspector">Özellik</button>
@@ -121,7 +156,7 @@
       </aside>
 
       <!-- YENİDEN BOYUTLANDIRMA AYIRICISI -->
-      <div id="code-resizer" class="code-resizer" title="Kod panelini genişlet/daralt"></div>
+      <div id="code-resizer" class="code-resizer" title="Kod panelini sürükleyerek genişlet veya daralt"></div>
 
       <!-- SAĞ KOD DÜZENLEYİCİ & SERİ MONİTÖR (TİNKERCAD TARZI) -->
       <section id="code-drawer" class="code-drawer">
@@ -130,12 +165,12 @@
             <select id="code-board-select" class="tb-select" title="Kodlanacak kartı seç"></select>
             <div style="flex:1"></div>
             <button id="btn-code-restore" class="tb-btn" title="Örnek kodu geri yükle">Örnek</button>
-            <button id="btn-code-run" class="tb-btn sim-btn" style="padding:3px 9px;">▶ Çalıştır</button>
-            <button id="btn-code-stop" class="tb-btn" disabled>⏹ Dur</button>
+            <button id="btn-code-run" class="tb-btn sim-btn">Çalıştır</button>
+            <button id="btn-code-stop" class="tb-btn" disabled>Dur</button>
           </div>
           <div class="code-header-row">
             <div id="code-tabs" class="code-tabs"></div>
-            <button id="btn-add-tab" class="tb-btn" title="Yeni sekme (.h) ekle">+ Sekme</button>
+            <button id="btn-add-tab" class="tb-btn" title="Yeni başlık sekmesi (.h) ekle">+ Sekme</button>
           </div>
         </div>
         <div class="code-body">
@@ -149,16 +184,16 @@
           <div class="io-pane">
             <div class="io-subhead">
               <span>Seri Monitör</span>
-              <div style="display:flex;align-items:center;gap:8px;">
-                <label style="display:flex;align-items:center;gap:3px;font-weight:400;cursor:pointer;">
+              <div class="io-actions">
+                <label class="io-check">
                   <input id="chk-serial-time" type="checkbox" /> Zaman
                 </label>
-                <button id="btn-serial-clear" class="tb-btn" style="padding:2px 6px;font-size:10.5px;">Temizle</button>
+                <button id="btn-serial-clear" class="tb-btn mini-btn">Temizle</button>
               </div>
             </div>
             <div id="serial-output" class="serial-output"></div>
             <div class="serial-send-bar">
-              <input id="serial-input" class="da-input" type="text" placeholder="Seri porta veri gönder (Enter)..." style="padding:4px 7px;" />
+              <input id="serial-input" class="da-input" type="text" placeholder="Seri porta veri gönder (Enter)..." />
               <button id="btn-serial-send" class="btn-primary small">Gönder</button>
             </div>
             <div class="io-subhead">

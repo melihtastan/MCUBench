@@ -131,8 +131,14 @@
         maxY = Math.max(maxY, b.y + b.height);
       }
       this.target = { x: (minX + maxX) / 2, y: (minY + maxY) / 2, z: 8 };
-      const span = Math.max(260, Math.hypot(maxX - minX, maxY - minY));
-      this.distance = DA.clamp(span * 1.08, 300, 1400);
+      const bw = Math.max(180, maxX - minX);
+      const bh = Math.max(140, maxY - minY);
+      const span = Math.max(280, Math.hypot(bw, bh));
+      const rect = this.canvas ? this.canvas.getBoundingClientRect() : null;
+      const aspectBoost = rect && rect.width > 0 && rect.height > 0 && rect.width < rect.height
+        ? DA.clamp(rect.height / rect.width, 1.0, 1.45)
+        : 1.0;
+      this.distance = DA.clamp(span * 1.38 * aspectBoost, 340, 1800);
       this.yaw = -0.45;
       this.pitch = 0.68;
     }
@@ -452,17 +458,23 @@
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // Arka plan stüdyo gradyanı
+      // Tema uyumlu 3D stüdyo arka planı (Açık mühendislik tezgahı / Nötr karbon)
+      const isDark = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
       const bg = ctx.createLinearGradient(0, 0, 0, h);
-      bg.addColorStop(0, '#070c18');
-      bg.addColorStop(1, '#111c33');
+      if (isDark) {
+        bg.addColorStop(0, '#141517');
+        bg.addColorStop(1, '#1d2024');
+      } else {
+        bg.addColorStop(0, '#e6ebf0');
+        bg.addColorStop(1, '#d8dfe8');
+      }
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, w, h);
 
       // 3D çalışma masası ızgarası (z = 0 düzlemi)
       const gx0 = Math.floor((this.target.x - 500) / 50) * 50;
       const gy0 = Math.floor((this.target.y - 400) / 50) * 50;
-      ctx.strokeStyle = 'rgba(148,163,184,0.12)';
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(20,24,31,0.11)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       for (let x = gx0; x <= gx0 + 1000; x += 50) {
