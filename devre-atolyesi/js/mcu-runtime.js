@@ -45,10 +45,17 @@
     if (fmt === undefined) {
       return Number.isInteger(val) ? String(val) : val.toFixed(2);
     }
-    if (fmt === 16 || fmt === 'HEX') return Math.trunc(val).toString(16).toUpperCase();
-    if (fmt === 2 || fmt === 'BIN') return (Math.trunc(val) >>> 0).toString(2);
-    if (fmt === 8 || fmt === 'OCT') return Math.trunc(val).toString(8);
-    if (fmt === 10 || fmt === 'DEC') return String(Math.trunc(val));
+    if (fmt && fmt.__fmtBase) {
+      const b = fmt.__fmtBase;
+      if (b === 16) return Math.trunc(val).toString(16).toUpperCase();
+      if (b === 2) return (Math.trunc(val) >>> 0).toString(2);
+      if (b === 8) return Math.trunc(val).toString(8);
+      return String(Math.trunc(val));
+    }
+    if (fmt === 'HEX' || fmt === 16) return Math.trunc(val).toString(16).toUpperCase();
+    if (fmt === 'BIN') return (Math.trunc(val) >>> 0).toString(2);
+    if (fmt === 'OCT') return Math.trunc(val).toString(8);
+    if (fmt === 'DEC') return String(Math.trunc(val));
     if (typeof fmt === 'number' && fmt >= 0 && fmt <= 10) return val.toFixed(fmt);
     return String(val);
   }
@@ -260,7 +267,10 @@
         CHANGE: 1, FALLING: 2, RISING: 3,
         MSBFIRST: 1, LSBFIRST: 0,
         SPI_MODE0: 0, SPI_MODE1: 1, SPI_MODE2: 2, SPI_MODE3: 3,
-        DEC: 10, HEX: 16, BIN: 2, OCT: 8,
+        DEC: { __fmtBase: 10, valueOf() { return 10; } },
+        HEX: { __fmtBase: 16, valueOf() { return 16; } },
+        BIN: { __fmtBase: 2, valueOf() { return 2; } },
+        OCT: { __fmtBase: 8, valueOf() { return 8; } },
         PI: Math.PI, HALF_PI: Math.PI / 2, TWO_PI: Math.PI * 2,
         DHT11: 11, DHT22: 22, AM2301: 21,
         SSD1306_SWITCHCAPVCC: 2, SSD1306_WHITE: 1, WHITE: 1, BLACK: 0, SSD1306_BLACK: 0,
@@ -1254,7 +1264,23 @@
       const targetTime = this.virtualTimeMs + dtMs;
       let steps = 0;
 
-      // FreeRTOS görevlerini kooperatif olarak ilerlet
+      // Süresi dolan tone(pin, freq, duration) çıkışlarını kapat
+      const bsTick = this.simulator && this.simulator.state && this.simulator.state.boards && this.simulator.state.boards[this.boardId];
+      if (bsTick && bsTick.pinStates) {
+        for (const pid in bsTick.pinStates) {
+          const ps = bsTick.pinStates[pid];
+          if (ps && ps.toneEndMs && targetTime >= ps.toneEndMs) {
+            ps.toneFreq = 0;
+            ps.value = 0;
+            ps.toneEndMs = 0;
+          }
+        }
+      }
+
+      // FreeRTOS görevlerini güncel sanal zamanla kooperatif olarak ilerlet
+      if (this.rtosTasks && this.rtosTasks.length > 0 && this.sleepUntilMs > targetTime) {
+        this.virtualTimeMs = targetTime;
+      }
       this._tickRtosTasks(circuit, targetTime);
 
       while (this.running && steps < MAX_STEPS_PER_TICK) {
@@ -1371,8 +1397,14 @@
             val = Array.from({ length: len }, () => defaultForType(f.typeSpec.base));
           } else if (f.init) {
             val = coerceType(yield* this._evalExpr(f.init, env), f.typeSpec.base);
+          } else if (f.ptrDepth > 0) {
+            val = null;
+          } else if (this.classes.has(f.typeSpec.base)) {
+            val = yield* this._instantiateClass(f.typeSpec.base, [], env, callLine);
+          } else if (this.structs.has(f.typeSpec.base)) {
+            val = yield* this._instantiateStruct(f.typeSpec.base, null, env);
           } else {
-            val = f.ptrDepth > 0 ? null : defaultForType(f.typeSpec.base);
+            val = defaultForType(f.typeSpec.base);
           }
           obj.__fields[f.name] = { value: val, type: f.typeSpec.base, isConst: f.typeSpec.isConst, isArray: !!(f.dims && f.dims.length > 0) };
         }
@@ -1384,13 +1416,21 @@
 
       // Uygun kurucuyu (constructor) bul ve çalıştır
       const leaf = this.classes.get(className);
-      if (leaf && leaf.constructors && leaf.constructors.length > 0) {
-        const args = ctorArgs || [];
-        const ctor = leaf.constructors.find(c => c.params.length === args.length)
-          || leaf.constructors.find(c => args.length <= c.params.length && c.params.slice(args.length).every(p => p.defaultVal != null))
-          || leaf.constructors[0];
-        if (ctor) {
-          yield* this._callClassCtor(obj, ctor, args, callLine || ctor.line);
+      const args = ctorArgs || [];
+      const pickCtor = (clsDecl, aList) => {
+        if (!clsDecl || !clsDecl.constructors || !clsDecl.constructors.length) return null;
+        return clsDecl.constructors.find(c => c.params.length === aList.length)
+          || clsDecl.constructors.find(c => aList.length <= c.params.length && c.params.slice(aList.length).every(p => p.defaultVal != null))
+          || clsDecl.constructors[0];
+      };
+      const leafCtor = pickCtor(leaf, args);
+      if (leafCtor) {
+        yield* this._callClassCtor(obj, leafCtor, args, callLine || leafCtor.line, chain);
+      } else if (chain.length > 1) {
+        // Alt sınıfta kurucu yoksa üst sınıfların varsayılan kurucularını çalıştır
+        for (let ci = 0; ci < chain.length - 1; ci++) {
+          const baseCtor = pickCtor(chain[ci], []);
+          if (baseCtor) yield* this._callClassCtor(obj, baseCtor, [], callLine || baseCtor.line, chain.slice(0, ci + 1));
         }
       }
       return obj;
@@ -1404,7 +1444,7 @@
       return objEnv;
     }
 
-    *_callClassCtor(obj, ctor, args, callLine) {
+    *_callClassCtor(obj, ctor, args, callLine, chain) {
       if (this._callDepth >= MAX_CALL_DEPTH) {
         throw new DA.McuError(callLine, `Satır ${callLine}: Maksimum çağrı derinliği aşıldı.`, 'runtime');
       }
@@ -1418,11 +1458,29 @@
           if (!p.isArray && !p.ptrDepth) val = coerceType(val, p.typeSpec.base);
           fnEnv.define(p.name, val, { type: p.typeSpec.base, isArray: p.isArray });
         }
+        const calledBases = new Set();
         for (const initItem of (ctor.initList || [])) {
           const evaled = [];
           for (const a of initItem.args) evaled.push(yield* this._evalExpr(a, fnEnv));
           if (obj.__fields[initItem.name]) {
             obj.__fields[initItem.name].value = coerceType(evaled[0], obj.__fields[initItem.name].type);
+          } else if (this.classes.has(initItem.name)) {
+            calledBases.add(initItem.name);
+            const baseDecl = this.classes.get(initItem.name);
+            const baseCtor = baseDecl && baseDecl.constructors && (
+              baseDecl.constructors.find(c => c.params.length === evaled.length)
+              || baseDecl.constructors[0]
+            );
+            if (baseCtor) yield* this._callClassCtor(obj, baseCtor, evaled, callLine);
+          }
+        }
+        if (chain && chain.length > 1) {
+          for (let ci = 0; ci < chain.length - 1; ci++) {
+            const b = chain[ci];
+            if (!calledBases.has(b.name) && b.constructors && b.constructors.length) {
+              const defCtor = b.constructors.find(c => c.params.length === 0);
+              if (defCtor) yield* this._callClassCtor(obj, defCtor, [], callLine);
+            }
           }
         }
         yield* this._execBlock(ctor.body, fnEnv);
@@ -1574,7 +1632,9 @@
           return coerceType(sig.value, fnNode.returnType.base);
         }
         if (sig && sig.signal === 'throw') {
-          throw new DA.McuError(callLine, `Satır ${callLine}: Yakalanmamış istisna (throw): ${sig.value}`, 'runtime');
+          const err = new DA.McuError(callLine, `Satır ${callLine}: Yakalanmamış istisna (throw): ${sig.value}`, 'runtime');
+          err.__thrownValue = sig.value;
+          throw err;
         }
         return undefined;
       } finally {
@@ -1746,7 +1806,9 @@
             }
           } catch (e) {
             hasThrown = true;
-            thrown = e && e.message ? e.message : String(e);
+            thrown = (e && Object.prototype.hasOwnProperty.call(e, '__thrownValue'))
+              ? e.__thrownValue
+              : (e && e.message ? e.message : String(e));
           }
           if (hasThrown) {
             const cEnv = new Env(env);
@@ -2318,17 +2380,31 @@
         case 'length': return str.length;
         case 'substring': return args.length >= 2 ? str.substring(args[0], args[1]) : str.substring(args[0]);
         case 'indexOf': return args.length >= 2 ? str.indexOf(String(args[0]), args[1]) : str.indexOf(String(args[0]));
+        case 'lastIndexOf': return args.length >= 2 ? str.lastIndexOf(String(args[0]), args[1]) : str.lastIndexOf(String(args[0]));
         case 'charAt': return str.charAt(args[0] || 0);
+        case 'c_str': return str;
         case 'toInt': return parseInt(str, 10) || 0;
         case 'toFloat': return parseFloat(str) || 0;
         case 'toUpperCase': return str.toUpperCase();
         case 'toLowerCase': return str.toLowerCase();
         case 'trim': return str.trim();
         case 'equals': return str === String(args[0]);
+        case 'equalsIgnoreCase': return str.toLowerCase() === String(args[0]).toLowerCase();
+        case 'compareTo': { const o = String(args[0]); return str < o ? -1 : (str > o ? 1 : 0); }
         case 'startsWith': return str.startsWith(String(args[0]));
         case 'endsWith': return str.endsWith(String(args[0]));
         case 'concat': return str + String(args[0]);
         case 'replace': return str.split(String(args[0])).join(String(args[1]));
+        case 'remove': {
+          const idx = Math.max(0, Math.trunc(Number(args[0]) || 0));
+          const cnt = args.length >= 2 ? Math.max(0, Math.trunc(Number(args[1]) || 0)) : str.length;
+          return str.slice(0, idx) + str.slice(idx + cnt);
+        }
+        case 'setCharAt': {
+          const idx = Math.trunc(Number(args[0]) || 0);
+          const ch = typeof args[1] === 'number' ? String.fromCharCode(args[1]) : String(args[1] || '').charAt(0);
+          return (idx >= 0 && idx < str.length) ? (str.slice(0, idx) + ch + str.slice(idx + 1)) : str;
+        }
         default:
           throw new DA.McuError(line, `Satır ${line}: String nesnesinde '.${method}()' metodu desteklenmiyor.`, 'unsupported');
       }
@@ -2601,10 +2677,12 @@
         case 'tone': {
           const pid = this.resolvePinId(args[0], line);
           const freq = Math.max(31, Math.round(Number(args[1]) || 440));
+          const dur = args.length >= 3 ? Math.max(0, Number(args[2]) || 0) : 0;
           if (pid && bs && bs.pinStates[pid]) {
             bs.pinStates[pid].mode = 'OUTPUT';
             bs.pinStates[pid].toneFreq = freq;
             bs.pinStates[pid].value = 1;
+            bs.pinStates[pid].toneEndMs = dur > 0 ? (this.virtualTimeMs + dur) : 0;
           }
           return;
         }
@@ -2613,6 +2691,7 @@
           if (pid && bs && bs.pinStates[pid]) {
             bs.pinStates[pid].toneFreq = 0;
             bs.pinStates[pid].value = 0;
+            bs.pinStates[pid].toneEndMs = 0;
           }
           return;
         }

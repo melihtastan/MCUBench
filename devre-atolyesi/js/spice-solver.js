@@ -281,7 +281,9 @@
         }
         for (const ind of inductors) {
           const vNow = (netV[ind.a] || 0) - (netV[ind.b] || 0);
-          const iNext = dtSec > 0 ? this.indState[ind.compId].iPrev + (dtSec / ind.L) * vNow : this.indState[ind.compId].iPrev;
+          const rSer = 0.5;
+          const iPrev = this.indState[ind.compId].iPrev;
+          const iNext = dtSec > 0 ? (iPrev * (ind.L / dtSec) + vNow) / (rSer + ind.L / dtSec) : iPrev;
           this.indState[ind.compId] = { iPrev: iNext, vNow };
           this.branchCurrents[ind.compId] = iNext;
         }
@@ -374,8 +376,11 @@
               stampConductance(cap.a, cap.b, gC);
               stampCurrent(cap.b, cap.a, gC * vPrev);
             } else {
-              // DC başlangıç (dt = 0): açık devre, başlangıç gerilimini hafifçe koru
-              stampConductance(cap.a, cap.b, 1e-10);
+              // t = 0 başlangıcında kondansatör önceki yük gerilimini (varsayılan 0V) korur — sahte 5V sıçramasını önler
+              const gInit = 1e3;
+              const vPrev = this.capState[cap.compId].vPrev || 0;
+              stampConductance(cap.a, cap.b, gInit);
+              stampCurrent(cap.b, cap.a, gInit * vPrev);
             }
           }
 
@@ -473,10 +478,31 @@
                   const vP = nP ? netV[nP] : null;
                   const vN = nN ? netV[nN] : null;
                   if (vP != null && vN != null && nOut) {
-                    const targetV = def.simKind === 'lm393'
-                      ? (vP > vN ? maxOut : 0)
-                      : DA.clamp((vP - vN) * 50 + vcc * 0.5, 0, maxOut);
-                    stampTheveninNode(nOut, 0.1, targetV);
+                    if (def.simKind === 'lm393') {
+                      stampTheveninNode(nOut, 0.1, vP > vN ? maxOut : 0);
+                    } else {
+                      // LM358 gerçek SPICE VCVS Jacobian damgalaması (negatif geri beslemede 1-2 adımda tam yakınsama)
+                      const Aol = 2000;
+                      const gOut = 0.1;
+                      const iOut = netIdx.get(nOut);
+                      const vOutCur = netV[nOut] != null ? netV[nOut] : (vcc * 0.5);
+                      const satHigh = nr > 0 && vOutCur >= maxOut - 1e-3 && (vP - vN) > 0.002;
+                      const satLow = nr > 0 && vOutCur <= 1e-3 && (vP - vN) < -0.002;
+                      if (satHigh) {
+                        stampTheveninNode(nOut, gOut, maxOut);
+                      } else if (satLow) {
+                        stampTheveninNode(nOut, gOut, 0);
+                      } else if (iOut !== undefined) {
+                        const gm = gOut * Aol;
+                        A[iOut][iOut] += gOut;
+                        const iP = netIdx.get(nP);
+                        const iN = netIdx.get(nN);
+                        if (iP !== undefined) A[iOut][iP] -= gm;
+                        else bVec[iOut] += gm * vP;
+                        if (iN !== undefined) A[iOut][iN] += gm;
+                        else bVec[iOut] -= gm * vN;
+                      }
+                    }
                   }
                 }
               }
@@ -490,10 +516,12 @@
                   const nH = nl.pinToNet.get(DA.pinKey(c.id, 'HV' + ch));
                   const nL = nl.pinToNet.get(DA.pinKey(c.id, 'LV' + ch));
                   if (!nH || !nL) continue;
-                  if (fixedV[nH] != null && fixedV[nL] == null) {
-                    stampTheveninNode(nL, 0.1, netV[nH] > vHv * 0.5 ? vLv : 0);
-                  } else if (fixedV[nL] != null && fixedV[nH] == null) {
-                    stampTheveninNode(nH, 0.1, netV[nL] > vLv * 0.5 ? vHv : 0);
+                  const hDriven = fixedV[nH] != null || (fixedV[nL] == null && netV[nH] != null && netV[nH] > vHv * 0.45);
+                  const lDriven = fixedV[nL] != null || (fixedV[nH] == null && netV[nL] != null && netV[nL] > vLv * 0.45);
+                  if (hDriven && fixedV[nL] == null) {
+                    stampTheveninNode(nL, 0.1, (netV[nH] || 0) > vHv * 0.5 ? vLv : 0);
+                  } else if (lDriven && fixedV[nH] == null) {
+                    stampTheveninNode(nH, 0.1, (netV[nL] || 0) > vLv * 0.5 ? vHv : 0);
                   }
                 }
               }

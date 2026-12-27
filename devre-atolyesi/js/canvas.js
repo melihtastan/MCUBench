@@ -106,6 +106,11 @@
         maxX = Math.max(maxX, b.x + b.width);
         maxY = Math.max(maxY, b.y + b.height);
       }
+      if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+        this.view = { x: -80, y: -40, zoom: 1.0 };
+        this._updateViewBox();
+        return;
+      }
       const rect = this.svg.getBoundingClientRect();
       const vw = Math.max(300, rect.width || 900);
       const vh = Math.max(250, rect.height || 600);
@@ -424,7 +429,14 @@
 
       if (this.mode === 'dragComp') {
         this.mode = 'idle';
-        if (this._dragMoved) {
+        let actuallyMoved = false;
+        if (this._dragMoved && this.dragOrigins) {
+          for (const [id, orig] of this.dragOrigins.entries()) {
+            const c = this.app.circuit.components.find(x => x.id === id);
+            if (c && (c.x !== orig.x || c.y !== orig.y)) { actuallyMoved = true; break; }
+          }
+        }
+        if (actuallyMoved) {
           this.app.pushUndo('Bileşen taşındı');
           this.app.saveAuto();
         }
@@ -437,7 +449,7 @@
         if (r.width > 5 && r.height > 5) {
           for (const c of this.app.circuit.components) {
             const def = DA.CATALOG[c.type];
-            if (!def) continue;
+            if (!def || def.isBreadboard) continue;
             const b = DA.getCompBounds(c, def);
             const overlaps = !(b.x + b.width < r.x || b.x > r.x + r.width || b.y + b.height < r.y || b.y > r.y + r.height);
             if (overlaps) this.selectedCompIds.add(c.id);

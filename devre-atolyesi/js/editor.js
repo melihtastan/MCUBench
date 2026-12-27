@@ -138,13 +138,18 @@
       this.$textarea.addEventListener('keydown', (e) => {
         if (e.key === 'Tab') {
           e.preventDefault();
-          const s = this.$textarea.selectionStart;
-          const end = this.$textarea.selectionEnd;
-          const val = this.$textarea.value;
-          this.$textarea.value = val.slice(0, s) + '  ' + val.slice(end);
-          this.$textarea.selectionStart = this.$textarea.selectionEnd = s + 2;
+          const ok = document.execCommand && document.execCommand('insertText', false, '  ');
+          if (!ok) {
+            const s = this.$textarea.selectionStart;
+            const end = this.$textarea.selectionEnd;
+            const val = this.$textarea.value;
+            this.$textarea.value = val.slice(0, s) + '  ' + val.slice(end);
+            this.$textarea.selectionStart = this.$textarea.selectionEnd = s + 2;
+          }
+          this.errorLine = null;
           this._saveCurrentTabText();
           this._refreshHighlightAndGutter();
+          this.app.saveAutoDebounced();
         }
       });
 
@@ -263,12 +268,15 @@ void loop() {
           if (e.target.classList.contains('tab-close')) {
             e.stopPropagation();
             sk.tabs.splice(idx, 1);
-            sk.activeTab = Math.max(0, sk.activeTab - 1);
+            if (idx < sk.activeTab) sk.activeTab -= 1;
+            else if (sk.activeTab >= sk.tabs.length) sk.activeTab = Math.max(0, sk.tabs.length - 1);
+            this.errorLine = null;
             this.syncWithCircuit();
             this.app.saveAuto();
             return;
           }
           sk.activeTab = idx;
+          this.errorLine = null;
           this.syncWithCircuit();
         });
         this.$tabsBar.appendChild(el);
@@ -279,10 +287,13 @@ void loop() {
       if (!this.activeBoardId) return;
       const sk = this.app.sketches[this.activeBoardId];
       if (!sk) return;
-      const num = sk.tabs.length;
+      const existing = new Set(sk.tabs.map(t => t.name));
+      let num = 1;
+      while (existing.has(`yardimci_${num}.h`)) num++;
       const name = `yardimci_${num}.h`;
       sk.tabs.push({ name, code: `// ${name} yardımcı fonksiyonlar\n` });
       sk.activeTab = sk.tabs.length - 1;
+      this.errorLine = null;
       this.syncWithCircuit();
       this.app.saveAuto();
     }

@@ -615,7 +615,7 @@ void loop() {
       id: 'uno_neopixel_strip',
       name: '12. Arduino Uno: WS2812B 8\'li NeoPixel Gökkuşağı',
       boardLabel: 'Arduino Uno',
-      description: 'Adafruit_NeoPixel.h kütüphanesi ile 8 LED\'li WS2812B şerit üzerinde canlı gökkuşağı animasyonu (2D ve 3D görünümde parlar).',
+      description: 'Adafruit_NeoPixel.h kütüphanesi ile 8 LED\'li WS2812B şerit üzerinde canlı gökkuşağı animasyonu.',
       components: [
         { id: 'uno1', type: 'arduino_uno', x: 40, y: 120, rotation: 0, props: { usbPowered: true } },
         { id: 'strip1', type: 'ws2812_strip', x: 350, y: 150, rotation: 0, props: {} }

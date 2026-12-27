@@ -20,7 +20,6 @@ for (const f of [
   'js/mcu-lang.js',
   'js/virtual-peripherals.js',
   'js/mcu-runtime.js',
-  'js/view3d.js',
   'js/storage.js',
   'js/examples.js'
 ]) {
@@ -772,7 +771,7 @@ test('PC817 Optokuplör, 5V↔3.3V Seviye Dönüştürücü, LM358 Op-Amp ve DIP
   assert.ok(vColOff > 4.5, 'DIP-1 kapalıyken kollektör HIGH (5V) olmalı: ' + vColOff);
 });
 
-console.log('\n=== 8. Yeni Örnek Devreler (12–15), Döndürme Stresi ve 3D Geometri Motoru ===');
+console.log('\n=== 8. Yeni Örnek Devreler (12–15), Döndürme Stresi ve 20 Örnek Bütünlüğü ===');
 test('Örnek 12 (Uno WS2812B 8\'li NeoPixel): 8 piksel RGB renk üretir', () => {
   const r = runExample('uno_neopixel_strip', [100]);
   const st = r.sim.state.components.strip1;
@@ -822,21 +821,16 @@ test('Tüm 4 döndürme açısında (0°, 90°, 180°, 270°) pinler 10px ızgar
   }
 });
 
-test('3D Masaüstü Motoru: tüm 20 örnek için geçerli 3D yüzeyler, parabolik kablolar ve NaN-siz projeksiyon', () => {
+test('20 hazır örneğin tamamı geçerli netlist ve NaN-siz gerilimle simüle edilir', () => {
   assert.equal(DA.EXAMPLES.length, 20, 'Toplam 20 hazır örnek olmalı');
-  const v3d = new DA.Workbench3DView(null, null);
   for (const ex of DA.EXAMPLES) {
     const sim = new DA.CircuitSimulator();
     const circuit = { components: DA.deepClone(ex.components), wires: DA.deepClone(ex.wires) };
     sim.reset(circuit);
-    const scene = v3d.buildSceneGeometry(circuit, sim.state);
-    assert.ok(scene.faces.length >= 10, `${ex.id} 3D sahnesi boş`);
-    assert.ok(scene.wires3d.length >= ex.wires.length, `${ex.id} 3D kablolar eksik`);
-    for (const f of scene.faces) {
-      for (const pt of f.pts) {
-        const p = v3d.project(pt[0], pt[1], pt[2], 1000, 600);
-        assert.ok(Number.isFinite(p.sx) && Number.isFinite(p.sy) && Number.isFinite(p.z), `${ex.id} 3D projeksiyon NaN`);
-      }
+    sim.step(circuit, 20);
+    assert.ok(sim.state.netlist.nets.length >= 2, `${ex.id} netlist boş`);
+    for (const v of Object.values(sim.state.netVoltages)) {
+      if (v !== null && v !== undefined) assert.ok(Number.isFinite(v), `${ex.id} net gerilimi NaN`);
     }
   }
 });
@@ -1337,7 +1331,7 @@ test('WiFi.h + WebServer.h + HTTPClient.h + BLEDevice.h uçtan uca etkileşim', 
   assert.equal(DA.virtualBLE.findCharacteristic('2A19').getValue(), '88%');
 });
 
-console.log('\n=== 10. Yeni Örnek Devreler (16–20) ve 103 Parça / 3D Doğrulaması ===');
+console.log('\n=== 10. Yeni Örnek Devreler (16–20) ve 103 Parça Doğrulaması ===');
 
 test('Katalog 103 parçaya ulaştı ve yeni sd_card_module + signal_generator ızgarada', () => {
   const all = Object.values(DA.CATALOG);
@@ -1398,22 +1392,199 @@ test('Örnek 20 (ESP32 Wi-Fi WebServer + BLE + Mini Tarayıcı): Web tıklaması
   assert.equal(DA.virtualBLE.findCharacteristic('2A56').getValue(), 'ACIK', 'BLE karakteristiği güncellenmeli');
 });
 
-test('3D Masaüstü Motoru yeni sd_card_module ve signal_generator parçalarını NaN-siz çizer', () => {
-  const v3d = new DA.Workbench3DView(null, null);
-  for (const id of ['spice_rc_transient', 'uno_spi_sd_logger', 'esp32_wifi_webserver_ble']) {
-    const ex = DA.EXAMPLES.find(e => e.id === id);
-    const sim = new DA.CircuitSimulator();
-    const circuit = { components: DA.deepClone(ex.components), wires: DA.deepClone(ex.wires) };
-    sim.reset(circuit);
-    const scene = v3d.buildSceneGeometry(circuit, sim.state);
-    assert.ok(scene.faces.length >= 10, `${id} 3D sahnesi yetersiz`);
-    for (const f of scene.faces) {
-      for (const pt of f.pts) {
-        const p = v3d.project(pt[0], pt[1], pt[2], 1000, 600);
-        assert.ok(Number.isFinite(p.sx) && Number.isFinite(p.sy), `${id} 3D projeksiyonu NaN`);
-      }
+console.log('\n=== 11. V1.2 QA Hata Düzeltmeleri ve Çoklu Proje Deposu ===');
+
+test('SPICE MNA: LM358 negatif geri beslemeli gerilim izleyici (2.50V) ve bobin akım doyumu', () => {
+  const sim = new DA.CircuitSimulator();
+  const circuit = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'g1', type: 'gnd_node', x: 0, y: 80, rotation: 0, props: {} },
+      { id: 'r1', type: 'resistor_10k', x: 100, y: 0, rotation: 0, props: { ohms: 10000 } },
+      { id: 'r2', type: 'resistor_10k', x: 100, y: 60, rotation: 0, props: { ohms: 10000 } },
+      { id: 'op1', type: 'opamp_lm358', x: 220, y: 0, rotation: 0, props: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'op1', pinId: 'VCC' } },
+      { id: 'w2', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'r1', pinId: 'P1' } },
+      { id: 'w3', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'r2', pinId: 'P1' } },
+      { id: 'w4', from: { compId: 'r2', pinId: 'P2' }, to: { compId: 'g1', pinId: 'GND' } },
+      { id: 'w5', from: { compId: 'op1', pinId: 'GND' }, to: { compId: 'g1', pinId: 'GND' } },
+      { id: 'w6', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'op1', pinId: 'IN1P' } },
+      { id: 'w7', from: { compId: 'op1', pinId: 'OUT1' }, to: { compId: 'op1', pinId: 'IN1N' } }
+    ]
+  };
+  sim.reset(circuit);
+  sim.step(circuit, 20);
+  const nOut = sim.state.netlist.pinToNet.get(DA.pinKey('op1', 'OUT1'));
+  const vOut = sim.state.netVoltages[nOut];
+  assert.ok(Math.abs(vOut - 2.5) < 0.05, `LM358 gerilim izleyici ~2.50V olmalı, bulundu: ${vOut}`);
+
+  // Sabit düğümler arası bobin akımı sargı direnciyle (5V/0.5Ω=10A) sınırlanmalı
+  const simL = new DA.CircuitSimulator();
+  const cL = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'l1', type: 'inductor', x: 100, y: 0, rotation: 0, props: { uH: 10000 } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'l1', pinId: 'P1' } },
+      { id: 'w2', from: { compId: 'l1', pinId: 'P2' }, to: { compId: 'p5', pinId: 'NEG' } }
+    ]
+  };
+  simL.reset(cL);
+  for (let i = 0; i < 15; i++) simL.step(cL, 20);
+  assert.ok(simL.state.branchCurrents.l1 <= 10.5 && simL.state.branchCurrents.l1 > 5, `Bobin akımı 10A civarında doymalı: ${simL.state.branchCurrents.l1}`);
+});
+
+test('SPICE MNA: Kondansatör t=0 başlangıcında sahte 5V sıçraması yapmaz ve Seviye Dönüştürücü dirençle çalışır', () => {
+  const ex16 = DA.EXAMPLES.find(e => e.id === 'spice_rc_transient');
+  const sim = new DA.CircuitSimulator();
+  const c = { components: DA.deepClone(ex16.components), wires: DA.deepClone(ex16.wires) };
+  sim.reset(c);
+  const firstSample = sim.state.components.osc1.samples[0];
+  assert.ok(firstSample < 0.5, `t=0 kondansatör gerilimi ~0V olmalı, bulundu: ${firstSample}`);
+
+  // Seviye dönüştürücü 220Ω seri direnç üzerinden sürüldüğünde LV1 3.3V vermeli
+  const simS = new DA.CircuitSimulator();
+  const cS = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'p3', type: 'power_3v3', x: 0, y: 80, rotation: 0, props: { voltage: 3.3 } },
+      { id: 'r1', type: 'resistor_220', x: 100, y: 0, rotation: 0, props: { ohms: 220 } },
+      { id: 'sh', type: 'level_shifter', x: 200, y: 0, rotation: 0, props: {} }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'sh', pinId: 'HV' } },
+      { id: 'w2', from: { compId: 'p3', pinId: 'POS' }, to: { compId: 'sh', pinId: 'LV' } },
+      { id: 'w3', from: { compId: 'p5', pinId: 'NEG' }, to: { compId: 'sh', pinId: 'GND1' } },
+      { id: 'w4', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'r1', pinId: 'P1' } },
+      { id: 'w5', from: { compId: 'r1', pinId: 'P2' }, to: { compId: 'sh', pinId: 'HV1' } }
+    ]
+  };
+  simS.reset(cS);
+  simS.step(cS, 20);
+  const nLv1 = simS.state.netlist.pinToNet.get(DA.pinKey('sh', 'LV1'));
+  assert.ok(simS.state.netVoltages[nLv1] > 2.8, `LV1 ~3.3V olmalı, bulundu: ${simS.state.netVoltages[nLv1]}`);
+});
+
+test('RGB LED Ortak Anot kısa devre vermeden yanar ve 0Ω direnç köprü olarak çalışır', () => {
+  const sim = new DA.CircuitSimulator();
+  const c = {
+    components: [
+      { id: 'p5', type: 'power_5v', x: 0, y: 0, rotation: 0, props: { voltage: 5 } },
+      { id: 'rgb', type: 'rgb_led', x: 120, y: 0, rotation: 0, props: { commonType: 'anode' } }
+    ],
+    wires: [
+      { id: 'w1', from: { compId: 'p5', pinId: 'POS' }, to: { compId: 'rgb', pinId: 'COM' } },
+      { id: 'w2', from: { compId: 'rgb', pinId: 'R' }, to: { compId: 'p5', pinId: 'NEG' } }
+    ]
+  };
+  sim.reset(c);
+  sim.step(c, 20);
+  const shorts = sim.state.warnings.filter(w => w.code === 'SHORT_CIRCUIT');
+  assert.equal(shorts.length, 0, 'Ortak anot RGB LED kısa devre uyarısı vermemeli');
+  assert.ok(sim.state.components.rgb.r > 0.8, 'Ortak anot RGB Kırmızı kanalı yanmalı');
+  assert.deepEqual(DA.getResistorBands(0).colors, ['#111827']);
+});
+
+test('Serial.print(float, 2) ondalık hassasiyeti doğru yazar (Örnek 8: 2.64V) ve BIN tabanı korunur', () => {
+  const r8 = runExample('esp32_led_pot', [50, 100, 200, 300, 300]);
+  assert.ok(r8.serial.includes('2.64V'), `Örnek 8 2.64V yazmalı, çıktı: ${r8.serial}`);
+  assert.ok(!r8.serial.includes('10V'), 'Örnek 8 ikilik 10V yazmamalı');
+
+  const rFmt = runSketchOnUno(`
+    void setup() {
+      Serial.begin(9600);
+      Serial.print(3.14159, 2); Serial.print("|");
+      Serial.print(10, BIN); Serial.print("|");
+      Serial.print(255, HEX);
     }
-  }
+    void loop() { delay(100); }
+  `, [50, 50]);
+  assert.equal(rFmt.errors.length, 0);
+  assert.ok(rFmt.serial.includes('3.14|1010|FF'), 'Çıktı: ' + rFmt.serial);
+});
+
+test('tone(pin, freq, duration) süre dolunca susar ve try/catch fonksiyon sınırında ham değeri yakalar', () => {
+  const r = runSketchOnUno(`
+    void risky() { throw "BOOM"; }
+    void setup() {
+      Serial.begin(9600);
+      tone(6, 1000, 80);
+      try { risky(); } catch (String e) { Serial.println("ERR=" + e); }
+    }
+    void loop() { delay(50); }
+  `, [40]);
+  assert.equal(r.errors.length, 0);
+  assert.ok(r.serial.includes('ERR=BOOM'), 'Çıktı: ' + r.serial);
+  assert.equal(r.sim.state.boards.u1.pinStates.D6.toneFreq, 1000, '40ms içinde tone aktif olmalı');
+  r.vm.tick(100);
+  assert.equal(r.sim.state.boards.u1.pinStates.D6.toneFreq, 0, '80ms süresi dolunca tone susmalı');
+});
+
+test('İleri C++: taban sınıf kurucusu (: Base(a)), iç içe struct ve yeni String metotları', () => {
+  const r = runSketchOnUno(`
+    struct Inner { int k; };
+    class Base { public: int v; Base(int a) : v(a) {} };
+    class Sub : public Base {
+      public:
+        Inner inn;
+        Sub(int a) : Base(a) { inn.k = a * 2; }
+        int total() { return v + inn.k; }
+    };
+    void setup() {
+      Serial.begin(9600);
+      Sub s(5);
+      String txt = "abcabc";
+      Serial.print(s.total()); Serial.print("|");
+      Serial.print(txt.lastIndexOf("b")); Serial.print("|");
+      Serial.print(txt.equalsIgnoreCase("ABCABC") ? 1 : 0);
+    }
+    void loop() { delay(100); }
+  `, [50, 50]);
+  assert.equal(r.errors.length, 0, 'Hata: ' + JSON.stringify(r.errors));
+  assert.ok(r.serial.includes('15|4|1'), 'Çıktı: ' + r.serial);
+});
+
+test('Kişiye Özel Çoklu Proje Deposu (DA.ProjectStore): oluşturma, adlandırma, çoğaltma, silme ve SVG önizleme', () => {
+  const mem = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => { mem.set(k, String(v)); },
+    removeItem: (k) => { mem.delete(k); }
+  };
+  const ex1 = DA.EXAMPLES[0];
+  const p1 = DA.ProjectStore.createProject({ name: 'Robot Kolum', components: ex1.components, wires: ex1.wires, sketches: ex1.sketches });
+  const p2 = DA.ProjectStore.createProject({ name: 'Sera İzleyici', components: [], wires: [], sketches: {} });
+  assert.equal(DA.ProjectStore.listProjects().length, 2);
+
+  DA.ProjectStore.renameProject(p2.id, 'Akıllı Sera v2');
+  assert.equal(DA.ProjectStore.getProject(p2.id).name, 'Akıllı Sera v2');
+
+  const p1Copy = DA.ProjectStore.duplicateProject(p1.id);
+  assert.ok(p1Copy && p1Copy.name.includes('Kopya'));
+  assert.equal(DA.ProjectStore.listProjects().length, 3);
+
+  const thumb = DA.renderProjectThumbnailSVG(p1);
+  assert.ok(thumb.startsWith('<svg') && thumb.includes('viewBox='), 'SVG minyatür önizleme üretilmeli');
+
+  assert.equal(DA.ProjectStore.deleteProject(p1Copy.id), true);
+  assert.equal(DA.ProjectStore.listProjects().length, 2);
+  delete globalThis.localStorage;
+});
+
+test('JSON İçe Aktarma Güvenliği: eksik props veya NaN koordinatları temizler ve parseUrl % karakterinde çökmez', () => {
+  const safe = DA.deserializeProject(JSON.stringify({
+    name: 'Bozuk Veri Testi',
+    components: [{ id: 'c1', type: 'led', x: 'abc', y: 40 }],
+    wires: []
+  }));
+  assert.equal(safe.components[0].x, 100);
+  assert.deepEqual(safe.components[0].props, {});
+  const parsed = DA.virtualNet.parseUrl('192.168.4.1/test?x=100%');
+  assert.equal(parsed.host, '192.168.4.1');
+  assert.equal(parsed.params.x, '100%');
 });
 
 console.log(`\n========================================`);

@@ -169,8 +169,16 @@
       if (drv) {
         this.step(circuit, 0);
         const nl = this.state.netlist;
-        const nDir = nl && nl.pinToNet.get(DA.pinKey(drv.id, 'DIR'));
-        const vDir = (nDir && this.state.netVoltages[nDir]) || 0;
+        const getV = (pid) => {
+          const n = nl && nl.pinToNet.get(DA.pinKey(drv.id, pid));
+          return n != null ? this.state.netVoltages[n] : null;
+        };
+        const vEn = getV('EN');
+        const vSlp = getV('SLP');
+        const vMot = getV('VMOT');
+        const enabled = (vEn == null || vEn < 2.0) && (vSlp == null || vSlp > 0.8) && (vMot == null || vMot >= 2.0);
+        if (!enabled) return;
+        const vDir = getV('DIR') || 0;
         const stepDeg = vDir > 2.0 ? 1.8 : -1.8;
         // A4988'in 1A/2A pinine bağlı NEMA17 motorunu bul ve döndür
         const n1a = nl && nl.pinToNet.get(DA.pinKey(drv.id, '1A'));
@@ -299,11 +307,12 @@
           }
         }
 
-        // Dahili LED durumu (LED_BUILTIN)
-        const ledPinId = def.mcuSpec.gpioMap[def.mcuSpec.ledBuiltin];
-        if (ledPinId && bs.pinStates[ledPinId]) {
-          const ps = bs.pinStates[ledPinId];
-          bs.builtinLed = ps.mode === 'OUTPUT' && (ps.value > 0 || ps.pwm > 20);
+        // Dahili LED durumu (LED_BUILTIN — Raspberry Pi Pico GP25 gibi dahili pinler dahil)
+        const ledNum = def.mcuSpec.ledBuiltin;
+        const ledPinId = def.mcuSpec.gpioMap[ledNum] || (`GP${ledNum}`);
+        const psLed = bs.pinStates[ledPinId] || bs.pinStates[`GPIO${ledNum}`] || bs.pinStates[`D${ledNum}`];
+        if (psLed) {
+          bs.builtinLed = psLed.mode === 'OUTPUT' && (psLed.value > 0 || psLed.pwm > 20);
         }
       }
 
@@ -453,15 +462,18 @@
         const def = catalog[c.type];
         if (!def) continue;
         if (def.simKind === 'resistor') {
-          const r = (c.props && Number(c.props.ohms)) || 220;
+          const rawR = c.props && c.props.ohms != null ? Number(c.props.ohms) : 220;
+          const r = Number.isFinite(rawR) ? Math.max(0.5, rawR) : 220;
           addEdge(c.id, 'P1', 'P2', r, { kind: 'resistor' });
         } else if (def.simKind === 'ldr') {
-          const lux = (c.props && c.props.lux != null) ? Number(c.props.lux) : 350;
+          const rawLux = (c.props && c.props.lux != null) ? Number(c.props.lux) : 350;
+          const lux = Number.isFinite(rawLux) ? Math.max(0, rawLux) : 350;
           const r = 400 + 100000 / (1 + Math.pow(lux / 35, 1.6));
           addEdge(c.id, 'P1', 'P2', r, { kind: 'ldr' });
         } else if (def.simKind === 'potentiometer') {
           const frac = DA.clamp(((c.props && c.props.value != null) ? Number(c.props.value) : 50) / 100, 0.005, 0.995);
-          const totalR = (c.props && Number(c.props.resistance)) || 10000;
+          const rawPot = c.props && c.props.resistance != null ? Number(c.props.resistance) : 10000;
+          const totalR = Number.isFinite(rawPot) ? Math.max(1, rawPot) : 10000;
           addEdge(c.id, 'L', 'SIG', totalR * frac, { kind: 'pot' });
           addEdge(c.id, 'SIG', 'R', totalR * (1 - frac), { kind: 'pot' });
         } else if (def.simKind === 'led') {
@@ -543,9 +555,12 @@
           } else if (vA != null && vK != null && (vA - vK) > vf * 0.8) {
             const vDrop = vA - vK;
             const directShort = (fixedV[nA] != null && fixedV[nK] != null);
-            const iAmps = directShort ? (vDrop - vf) / 25 : Math.max(0, (vDrop - vf * 0.85) / 25);
+            const spiceI = this.state.branchCurrents && this.state.branchCurrents[c.id];
+            const iAmps = (spiceI != null && Number.isFinite(spiceI) && spiceI > 0)
+              ? spiceI
+              : (directShort ? (vDrop - vf) / 25 : Math.max(0, (vDrop - vf) / 25));
             currentMa = Math.max(0, iAmps * 1000);
-            brightness = DA.clamp(currentMa / 12, 0.08, 1);
+            brightness = currentMa > 0.2 ? DA.clamp(Math.sqrt(currentMa / 12), 0.12, 1) : 0;
             if (directShort && vDrop > vf + 0.5) {
               overcurrent = true;
               brightness = 1;
@@ -699,6 +714,16 @@
       }
 
       return this.state;
+    }
+
+    unlockAudio() {
+      if (typeof window === 'undefined') return;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        if (!this._audioCtx) this._audioCtx = new AudioCtx();
+        if (this._audioCtx.state === 'suspended') this._audioCtx.resume();
+      } catch (_) {}
     }
 
     _playTone(freq) {

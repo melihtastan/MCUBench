@@ -928,7 +928,7 @@
         let name = '_arg' + params.length;
         if (this.peek().type === 'IDENT') name = this.next().value;
         let isArray = false;
-        if (this.isOp('[')) {
+        while (this.isOp('[')) {
           this.next();
           if (!this.isOp(']')) this.parseExpr();
           this.expectOp(']');

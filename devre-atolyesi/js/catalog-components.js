@@ -221,7 +221,7 @@
     height: 50,
     pins: [
       { id: 'R', name: 'Kırmızı (R)', x: 10, y: 40, role: 'passive' },
-      { id: 'COM', name: 'Ortak (Katot/Anot)', x: 20, y: 40, role: 'gnd' },
+      { id: 'COM', name: 'Ortak (Katot/Anot)', x: 20, y: 40, role: 'passive' },
       { id: 'G', name: 'Yeşil (G)', x: 30, y: 40, role: 'passive' },
       { id: 'B', name: 'Mavi (B)', x: 40, y: 40, role: 'passive' }
     ],
@@ -1040,7 +1040,7 @@
         `<g transform="rotate(${deg.toFixed(1)} 30 24)">`,
         `<line x1="30" y1="24" x2="30" y2="14" stroke="#f8fafc" stroke-width="2.5" stroke-linecap="round"/>`,
         `</g>`,
-        `<text x="30" y="45" text-anchor="middle" font-size="5" fill="#93c5fd" font-family="monospace">${Math.round(val)}%</text>`,
+        `<text x="30" y="34" text-anchor="middle" font-size="5" font-weight="700" fill="#e0f2fe" font-family="monospace">${Math.round(val)}%</text>`,
         drawPins(this, comp, simState)
       ];
       return out.join('');
@@ -1477,17 +1477,22 @@
         { key: 'ohms', label: 'Direnç Değeri (Ω)', type: 'number', min: 1, max: 10000000 }
       ],
       svg(comp, simState) {
-        const ohms = (comp.props && comp.props.ohms) || defaultOhms;
+        const ohms = (comp.props && comp.props.ohms != null) ? Number(comp.props.ohms) : defaultOhms;
         const bands = DA.getResistorBands(ohms);
+        const bandRects = bands.colors.length === 1
+          ? [`<rect x="28.5" y="14.5" width="3" height="11" fill="${bands.colors[0]}"/>`]
+          : [
+              `<rect x="21" y="14.5" width="3" height="11" fill="${bands.colors[0]}"/>`,
+              `<rect x="26" y="14.5" width="3" height="11" fill="${bands.colors[1]}"/>`,
+              `<rect x="31" y="14.5" width="3" height="11" fill="${bands.colors[2]}"/>`,
+              `<rect x="37" y="14.5" width="2.5" height="11" fill="${bands.colors[3]}"/>`
+            ];
         const out = [
-          `<line x1="10" y1="20" x2="18" y2="20" stroke="#cbd5e1" stroke-width="2"/>`,
-          `<line x1="42" y1="20" x2="50" y2="20" stroke="#cbd5e1" stroke-width="2"/>`,
+          `<line x1="10" y1="20" x2="18" y2="20" stroke="#94a3b8" stroke-width="2"/>`,
+          `<line x1="42" y1="20" x2="50" y2="20" stroke="#94a3b8" stroke-width="2"/>`,
           `<rect x="17" y="14" width="26" height="12" rx="4" fill="#e7c697" stroke="#92400e" stroke-width="1"/>`,
-          `<rect x="21" y="14.5" width="3" height="11" fill="${bands.colors[0]}"/>`,
-          `<rect x="26" y="14.5" width="3" height="11" fill="${bands.colors[1]}"/>`,
-          `<rect x="31" y="14.5" width="3" height="11" fill="${bands.colors[2]}"/>`,
-          `<rect x="37" y="14.5" width="2.5" height="11" fill="${bands.colors[3]}"/>`,
-          `<text x="30" y="10" text-anchor="middle" font-size="6" fill="#e2e8f0" font-family="monospace">${DA.formatOhms(ohms)}</text>`,
+          ...bandRects,
+          `<text class="comp-ext-label" x="30" y="9.5" text-anchor="middle" font-size="6" font-family="monospace">${DA.formatOhms(ohms)}</text>`,
           drawPins(this, comp, simState)
         ];
         return out.join('');
@@ -1571,7 +1576,7 @@
     svg(comp, simState) {
       return [
         `<path d="M 10,20 L 16,20 A 4,6 0 0 1 24,20 A 4,6 0 0 1 32,20 A 4,6 0 0 1 40,20 L 50,20" fill="none" stroke="#d97706" stroke-width="2.2"/>`,
-        `<text x="30" y="10" text-anchor="middle" font-size="5.5" fill="#fcd34d" font-family="monospace">100µH</text>`,
+        `<text class="comp-ext-label" x="30" y="9.5" text-anchor="middle" font-size="5.5" font-family="monospace">100µH</text>`,
         drawPins(this, comp, simState)
       ].join('');
     }
@@ -1594,11 +1599,11 @@
       ],
       svg(comp, simState) {
         return [
-          `<line x1="10" y1="20" x2="18" y2="20" stroke="#cbd5e1" stroke-width="2"/>`,
-          `<line x1="42" y1="20" x2="50" y2="20" stroke="#cbd5e1" stroke-width="2"/>`,
+          `<line x1="10" y1="20" x2="18" y2="20" stroke="#94a3b8" stroke-width="2"/>`,
+          `<line x1="42" y1="20" x2="50" y2="20" stroke="#94a3b8" stroke-width="2"/>`,
           `<rect x="18" y="14" width="24" height="12" rx="2" fill="${bodyColor}" stroke="#64748b"/>`,
           `<rect x="36" y="14" width="4" height="12" fill="${bandColor}"/>`,
-          `<text x="30" y="10" text-anchor="middle" font-size="5.5" fill="#cbd5e1" font-family="monospace">${label}</text>`,
+          `<text class="comp-ext-label" x="30" y="9.5" text-anchor="middle" font-size="5.5" font-family="monospace">${label}</text>`,
           drawPins(this, comp, simState)
         ].join('');
       }
@@ -1648,11 +1653,11 @@
     ],
     svg(comp, simState) {
       return [
-        `<rect x="14" y="14" width="32" height="12" rx="3" fill="rgba(226,232,240,0.25)" stroke="#cbd5e1"/>`,
-        `<rect x="14" y="14" width="7" height="12" fill="#cbd5e1"/>`,
-        `<rect x="39" y="14" width="7" height="12" fill="#cbd5e1"/>`,
-        `<line x1="21" y1="20" x2="39" y2="20" stroke="#fbbf24" stroke-width="1.5"/>`,
-        `<text x="30" y="10" text-anchor="middle" font-size="5.5" fill="#e2e8f0" font-family="monospace">500mA</text>`,
+        `<rect x="14" y="14" width="32" height="12" rx="3" fill="rgba(148,163,184,0.22)" stroke="#94a3b8"/>`,
+        `<rect x="14" y="14" width="7" height="12" fill="#94a3b8"/>`,
+        `<rect x="39" y="14" width="7" height="12" fill="#94a3b8"/>`,
+        `<line x1="21" y1="20" x2="39" y2="20" stroke="#d97706" stroke-width="1.5"/>`,
+        `<text class="comp-ext-label" x="30" y="9.5" text-anchor="middle" font-size="5.5" font-family="monospace">500mA</text>`,
         drawPins(this, comp, simState)
       ].join('');
     }
@@ -1889,6 +1894,7 @@
       { id: 'STCP', name: 'ST_CP (LATCH)', x: 50, y: 10, role: 'signal' },
       { id: 'SHCP', name: 'SH_CP (CLOCK)', x: 60, y: 10, role: 'signal' },
       { id: 'MR', name: 'MR', x: 70, y: 10, role: 'signal' },
+      { id: 'Q7S', name: "Q7' (Seri Çıkış)", x: 80, y: 10, role: 'signal' },
       { id: 'VCC', name: 'VCC', x: 10, y: 10, role: 'vcc' }
     ],
     svg(comp, simState) { return dipSVG(this, comp, simState, '74HC595', '8-BIT'); }
@@ -2137,9 +2143,12 @@
       const samples = (st && st.samples) || [];
       let path = 'M 14,42 L 96,42';
       if (samples.length > 1) {
+        const minV = Math.min(0, ...samples);
+        const maxV = Math.max(5.5, ...samples);
+        const spanV = Math.max(1, maxV - minV);
         const pts = samples.map((v, i) => {
           const px = 14 + (i / (samples.length - 1)) * 82;
-          const py = 44 - DA.clamp(v / 5.5, 0, 1) * 28;
+          const py = 44 - DA.clamp((v - minV) / spanV, 0, 1) * 28;
           return `${i === 0 ? 'M' : 'L'} ${px.toFixed(1)},${py.toFixed(1)}`;
         });
         path = pts.join(' ');

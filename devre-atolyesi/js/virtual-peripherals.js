@@ -190,14 +190,14 @@
           return out;
         },
         write(v) {
-          if (closed) return 0;
+          if (closed || mode === 'r') return 0;
           const s = typeof v === 'number' ? String.fromCharCode(v & 0xff) : String(v);
           fs.writeFile(mount, np, s, true);
           pos = getBuf().length;
           return s.length;
         },
         print(v) {
-          if (closed) return 0;
+          if (closed || mode === 'r') return 0;
           const s = String(v == null ? '' : v);
           fs.writeFile(mount, np, s, true);
           pos = getBuf().length;
@@ -269,18 +269,23 @@
       if (m) {
         host = m[1].replace(/:\d+$/, '');
         pathWithQuery = m[2] || '/';
+      } else if (!s.startsWith('/') && /^[a-z0-9.-]+(:\d+)?(\/|$)/i.test(s)) {
+        const idx = s.indexOf('/');
+        host = (idx >= 0 ? s.slice(0, idx) : s).replace(/:\d+$/, '');
+        pathWithQuery = idx >= 0 ? s.slice(idx) : '/';
       }
       const qIdx = pathWithQuery.indexOf('?');
       const path = qIdx >= 0 ? pathWithQuery.slice(0, qIdx) : pathWithQuery;
       const queryStr = qIdx >= 0 ? pathWithQuery.slice(qIdx + 1) : '';
       const params = {};
+      const safeDec = (t) => { try { return decodeURIComponent(t); } catch (_) { return t; } };
       if (queryStr) {
         for (const pair of queryStr.split('&')) {
           const [k, v] = pair.split('=');
-          if (k) params[decodeURIComponent(k)] = decodeURIComponent(v || '');
+          if (k) params[safeDec(k)] = safeDec(v || '');
         }
       }
-      return { host, path: path || '/', params, fullUrl: `http://${host}${pathWithQuery}` };
+      return { host, path: path || '/', params, fullUrl: `http://${host}${pathWithQuery.startsWith('/') ? pathWithQuery : '/' + pathWithQuery}` };
     }
 
     // Dahili Mini Tarayıcı veya HTTPClient'tan gelen isteği canlı olarak işle

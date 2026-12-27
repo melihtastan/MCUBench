@@ -8,11 +8,11 @@ Bu belge, **MCUBench** uygulamasının otomatik Node.js test sonuçlarını, ger
 
 Komut: `node devre-atolyesi/tests/run-tests.mjs`
 
-- **Toplam Test:** **65**
-- **Geçen:** **65** (`[PASS]`)
+- **Toplam Test:** **72**
+- **Geçen:** **72** (`[PASS]`)
 - **Başarısız:** **0**
 
-### Doğrulanan 10 Test Grubu
+### Doğrulanan 11 Test Grubu
 1. **Katalog ve Parça Doğrulama (3 test):** 103 parça kaydı, 9 MCU kartı, tüm SVG sembol üretimi, 10 px ızgara pinleri, direnç renk kodu hesaplayıcı.
 2. **Breadboard, Netlist, ERC ve Kayıt (4 test):** 830 delikli breadboard iç bağlantıları, 7 ERC kuralı, JSON kaydet/yükle gidiş-dönüş bütünlüğü.
 3. **Mikrodenetleyici Kod Motoru & Temel Dil (5 test):** `setup()`/`loop()`, `delay()`/`millis()`, döngüler/fonksiyonlar/özyineleme/`String`, çift yönlü `Serial`, satır numaralı hatalar (`asm` ve bilinmeyen `#include` dahil), USB güç kilidi.
@@ -20,7 +20,7 @@ Komut: `node devre-atolyesi/tests/run-tests.mjs`
 5. **VM Stres Testleri (5 test):** `struct`, `attachInterrupt`/`detachInterrupt`, `EEPROM.h`, çoklu sekme `#include "yardimci.h"` + parametreli `#define`, ESP32 LEDC v2/v3 ve `GPIO34` uyarısı.
 6. **Ek Donanım Kütüphaneleri (1 test):** `Keypad.h`, `MPU6050.h`, `OneWire`/`DallasTemperature.h`, `TM1637Display.h`.
 7. **Analog/Dijital Entegreler (3 test):** `L298N`, `A4988`, `PC817`, `5V↔3.3V` seviye dönüştürücü, `LM358`, `DIP-4`.
-8. **Örnek 12–15, 4-Açı Döndürme, 3D Geometri ve Kenar Durumları (15 test):** WS2812B, 74HC595, ESP32 I2C tarayıcı + BMP280, kodsuz NE555 + LM393, tüm 20 örnekte NaN-siz 3D projeksiyon, PNP/P-MOS, Rotary Encoder, Multimetre/Osiloskop, `OVERVOLTAGE_3V3`.
+8. **Örnek 12–15, 4-Açı Döndürme ve Kenar Durumları (15 test):** WS2812B, 74HC595, ESP32 I2C tarayıcı + BMP280, kodsuz NE555 + LM393, tüm 20 örnekte NaN-siz netlist/simülasyon, PNP/P-MOS, Rotary Encoder, Multimetre/Osiloskop, `OVERVOLTAGE_3V3`.
 9. **SPICE MNA Geçici Rejim, İleri C++, FreeRTOS, SD/SPI ve Sanal Wi-Fi/BLE (8 test):**
    - SPICE MNA RC şarj eğrisi ($\tau = 100\text{ ms}$, teorik $3.1606\text{ V}$'a karşı $3.1492\text{ V}$ — **%0.36 doğruluk!**)
    - SPICE MNA RL bobin adım tepkisi ($\tau = L/R$) + Zener `5.1V` ters kırılımı + Schottky `0.3V` düşümü
@@ -30,7 +30,8 @@ Komut: `node devre-atolyesi/tests/run-tests.mjs`
    - `SPI.h`, `SD.h`, `SPIFFS.h`, `LittleFS.h` ve `Preferences.h` (NVS)
    - `FreeRTOS.h` (`xTaskCreatePinnedToCore`, `vTaskDelay`, `xQueueSend`/`Receive`, `xSemaphoreCreateMutex`)
    - `WiFi.h` + `WebServer.h` + `HTTPClient.h` (echo/weather) + `BLEDevice.h` GATT etkileşimi
-10. **Yeni Örnekler (16–20) ve 103 Parça / 3D Doğrulaması (7 test):** Örnek 16 (SPICE RC + Osiloskop), Örnek 17 (Uno İleri C++ OOP + Pointer + Lambda), Örnek 18 (ESP32 FreeRTOS Çift Görev), Örnek 19 (Uno SPI MicroSD `/veriler.csv`), Örnek 20 (ESP32 Wi-Fi WebServer + BLE + Mini Tarayıcı LED yakma) ve yeni parçaların 3D sahne üretimi.
+10. **Yeni Örnekler (16–20) ve 103 Parça Doğrulaması (6 test):** Örnek 16 (SPICE RC + Osiloskop), Örnek 17 (Uno İleri C++ OOP + Pointer + Lambda), Örnek 18 (ESP32 FreeRTOS Çift Görev), Örnek 19 (Uno SPI MicroSD `/veriler.csv`), Örnek 20 (ESP32 Wi-Fi WebServer + BLE + Mini Tarayıcı LED yakma).
+11. **V1.2 QA Regresyonları ve Çoklu Proje Deposu (8 test):** LM358 negatif geri besleme (`2.50V`), bobin akım doyumu, `0Ω` direnç, RGB LED Common Anode ERC, `Serial.print(float, 2)` vs `BIN`, `tone(pin, freq, duration)`, fonksiyonlar arası `try/catch`, temel sınıf kurucu listesi & iç içe `struct`, `DA.ProjectStore` CRUD + canlı SVG önizleme.
 
 ---
 
@@ -73,9 +74,9 @@ Komut: `node devre-atolyesi/tests/run-tests.mjs`
 
 ---
 
-## 📸 3. Gerçek Tarayıcı E2E Doğrulaması (13 Ekran Görüntüsü)
+## 📸 3. Gerçek Tarayıcı E2E Doğrulaması
 
-Başsız tarayıcıda **1440×900** çözünürlükte doğrulandı: **0 konsol hatası**, **0 kaynak/404 hatası**, üst araç çubuğu ve 5 sağ panel sekmesi (`Özellik`, `Etki`, `🌐 Ağ/SD`, `Net`, `Uyarı`) tek satırda taşmasız.
+Başsız tarayıcıda **1440×900** çözünürlükte doğrulandı: **0 konsol hatası**, **0 kaynak/404 hatası**, Ana Ekran (`Projelerim`) açık/koyu tema geçişi, üst araç çubuğu ve 5 sağ panel sekmesi (`Özellik`, `Etki`, `🌐 Ağ/SD`, `Net`, `Uyarı`) tek satırda taşmasız.
 
 | # | Dosya | Doğrulanan Senaryo |
 | :-: | :--- | :--- |
@@ -85,10 +86,8 @@ Başsız tarayıcıda **1440×900** çözünürlükte doğrulandı: **0 konsol h
 | 4 | `screenshots/04_esp8266_role.png` | ESP8266 NodeMCU Buton + Röle (`ÇEKTİ (NO)`) + yük LED |
 | 5 | `screenshots/05_sozdizimi_hatasi.png` | Satır numaralı Türkçe sözdizimi hatası ve kırmızı satır vurgusu |
 | 6 | `screenshots/06_yenileme_kalicilik.png` | Sayfa yenileme (`F5`) sonrası `localStorage` kalıcılığı |
-| 7 | `screenshots/07_3d_uno_breadboard.png` | **3D Masaüstü Görünümü:** Arduino Uno + 830 Breadboard + 3D parabolik kablolar |
-| 8 | `screenshots/08_3d_neopixel_rainbow.png` | **3D Masaüstü Görünümü:** Arduino Uno + canlı RGB 8'li WS2812B şeridi |
-| 9 | `screenshots/09_esp32_i2c_bmp280.png` | ESP32 Gerçek `Wire.h` I2C Tarayıcı (`0x3C`, `0x76`) + BMP280 + OLED |
-| 10 | `screenshots/10_kodsuz_555_lm393_prob.png` | Kodsuz NE555 + LM393 + Etki Paneli + canlı hover prob balonu |
-| 11 | `screenshots/11_spice_rc_osiloskop.png` | **SPICE MNA Geçici Rejim:** Sinyal Jeneratörü + 1 kΩ / 100 µF RC üstel şarj/deşarj dalgası Osiloskopta |
-| 12 | `screenshots/12_esp32_webserver_ble_lab.png` | **ESP32 Wi-Fi WebServer + BLE Lab:** Mini Tarayıcı'da `LED YAK` tıklamasıyla breadboard LED'i yanar ve BLE `2A56` güncellenir |
-| 13 | `screenshots/13_sd_logger_vfs.png` | **Arduino Uno SPI MicroSD Kaydedici:** `🌐 Ağ/SD` sekmesinde canlı `/veriler.csv` dosyası ve DHT22 satırları |
+| 7 | `screenshots/09_esp32_i2c_bmp280.png` | ESP32 Gerçek `Wire.h` I2C Tarayıcı (`0x3C`, `0x76`) + BMP280 + OLED |
+| 8 | `screenshots/10_kodsuz_555_lm393_prob.png` | Kodsuz NE555 + LM393 + Etki Paneli + canlı hover prob balonu |
+| 9 | `screenshots/11_spice_rc_osiloskop.png` | **SPICE MNA Geçici Rejim:** Sinyal Jeneratörü + 1 kΩ / 100 µF RC üstel şarj/deşarj dalgası Osiloskopta |
+| 10 | `screenshots/12_esp32_webserver_ble_lab.png` | **ESP32 Wi-Fi WebServer + BLE Lab:** Mini Tarayıcı'da `LED YAK` tıklamasıyla breadboard LED'i yanar ve BLE `2A56` güncellenir |
+| 11 | `screenshots/13_sd_logger_vfs.png` | **Arduino Uno SPI MicroSD Kaydedici:** `🌐 Ağ/SD` sekmesinde canlı `/veriler.csv` dosyası ve DHT22 satırları |

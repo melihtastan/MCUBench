@@ -6,6 +6,7 @@
 
   class DevreAtolyesiApp {
     constructor() {
+      this.currentProjectId = null;
       this.projectName = 'Yeni Devre';
       this.currentExampleId = null;
       this.circuit = { components: [], wires: [] };
@@ -27,6 +28,12 @@
       this.searchQuery = '';
       this.activeRightTab = 'inspector';
       this.codeDrawerOpen = true;
+
+      this.homeVisible = true;
+      this.homeSearchQuery = '';
+      this.homeTplFilter = 'all';
+      this._pendingDeleteId = null;
+      this._renameTargetId = null;
     }
 
     init() {
@@ -38,19 +45,30 @@
       this._buildToolbarUI();
       this._buildWireColorPicker();
       this._buildExamplesMenu();
+      this._buildHomeUI();
       this._bindShortcuts();
 
-      // localStorage'dan kayıtlı projeyi yükle, yoksa 1. örneği aç
-      const saved = DA.loadFromLocalStorage();
-      if (saved && saved.components && saved.components.length > 0) {
-        this.loadProjectData(saved, false);
-        this.setStatus('Kaydedilmiş son çalışma yüklendi.');
-      } else if (DA.EXAMPLES && DA.EXAMPLES.length > 0) {
-        this.loadExample(DA.EXAMPLES[0].id);
+      // Kişiye özel çoklu proje deposunu yükle (yoksa başlangıç projesi oluştur)
+      const store = DA.ProjectStore ? DA.ProjectStore.loadStore() : { activeId: null, projects: [] };
+      let activeProj = store.projects.find(p => p.id === store.activeId) || store.projects[0] || null;
+      if (!activeProj && DA.EXAMPLES && DA.EXAMPLES.length > 0 && DA.ProjectStore) {
+        const ex = DA.EXAMPLES[0];
+        activeProj = DA.ProjectStore.createProject({
+          name: 'İlk Arduino Uno Devrem',
+          exampleId: ex.id,
+          components: DA.deepClone(ex.components),
+          wires: DA.deepClone(ex.wires),
+          sketches: DA.deepClone(ex.sketches)
+        });
+      }
+      if (activeProj) {
+        this.currentProjectId = activeProj.id;
+        this.loadProjectData(activeProj, false);
       } else {
         this.recomputeNetlist();
         this.renderAll();
       }
+      this.showHomeScreen();
     }
 
     setStatus(msg) {
@@ -148,6 +166,11 @@
 
     // ==================== ÜST ARAÇ ÇUBUĞU & ÖRNEKLER ====================
     _buildToolbarUI() {
+      document.getElementById('btn-home')?.addEventListener('click', () => this.showHomeScreen());
+      document.getElementById('btn-home-brand')?.addEventListener('click', () => this.showHomeScreen());
+      document.getElementById('project-title')?.addEventListener('click', () => {
+        if (this.currentProjectId) this.openRenameModal(this.currentProjectId);
+      });
       document.getElementById('btn-new')?.addEventListener('click', () => this.newProject());
       document.getElementById('btn-undo')?.addEventListener('click', () => this.undo());
       document.getElementById('btn-redo')?.addEventListener('click', () => this.redo());
@@ -168,55 +191,39 @@
         else this.startSimulation(true);
       });
 
-      // Tema değiştirici (Açık Mühendislik Tezgahı / Nötr Karbon Koyu)
-      const themeBtn = document.getElementById('btn-theme-toggle');
+      // Tema değiştirici (Açık Mühendislik Tezgahı / Nötr Karbon Koyu) — hem çalışma alanı hem ana ekran
+      const themeBtns = [
+        document.getElementById('btn-theme-toggle'),
+        document.getElementById('home-theme-toggle')
+      ].filter(Boolean);
       const applyTheme = (mode) => {
         const next = mode === 'dark' ? 'dark' : 'light';
         document.documentElement.setAttribute('data-theme', next);
         try { localStorage.setItem('mcubench_theme', next); } catch (_) {}
-        if (themeBtn) {
-          themeBtn.innerHTML = next === 'dark'
-            ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>'
-            : '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.8A5.6 5.6 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3z"/></svg>';
-        }
-        if (this.view3d && this.view3d.active) this.view3d.render();
+        const iconHtml = next === 'dark'
+          ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>'
+          : '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 9.8A5.6 5.6 0 0 1 6.2 2.5a5.8 5.8 0 1 0 7.3 7.3z"/></svg>';
+        for (const b of themeBtns) b.innerHTML = iconHtml;
       };
       try {
         const savedTheme = localStorage.getItem('mcubench_theme') || localStorage.getItem('devre_atolyesi_theme');
         if (savedTheme === 'dark' || savedTheme === 'light') applyTheme(savedTheme);
       } catch (_) {}
-      themeBtn?.addEventListener('click', () => {
-        const cur = document.documentElement.getAttribute('data-theme') || 'light';
-        applyTheme(cur === 'light' ? 'dark' : 'light');
-      });
+      for (const b of themeBtns) {
+        b.addEventListener('click', () => {
+          const cur = document.documentElement.getAttribute('data-theme') || 'light';
+          applyTheme(cur === 'light' ? 'dark' : 'light');
+        });
+      }
 
       document.getElementById('btn-audio-toggle')?.addEventListener('click', (e) => {
         this.simulator.audioEnabled = !this.simulator.audioEnabled;
+        if (this.simulator.audioEnabled) this.simulator.unlockAudio();
+        else this.simulator._stopAudio();
         e.currentTarget.classList.toggle('active', this.simulator.audioEnabled);
         e.currentTarget.innerHTML = this.simulator.audioEnabled
           ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.8L8.8 3.5v9l-3.5-2.7H2.5z"/><path d="M11.3 5.5a3.6 3.6 0 0 1 0 5M13 3.8a6 6 0 0 1 0 8.4"/></svg>'
           : '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2h2.8L8.8 3.5v9l-3.5-2.7H2.5z"/><path d="M11.2 6l2.6 4m0-4l-2.6 4"/></svg>';
-      });
-
-      // 3D Masaüstü Görünümü
-      const c3d = document.getElementById('canvas-3d');
-      if (c3d && DA.Workbench3DView) {
-        this.view3d = new DA.Workbench3DView(c3d, this);
-      }
-      const toggle3D = (forceState) => {
-        const overlay = document.getElementById('view3d-overlay');
-        const btn = document.getElementById('btn-view-3d');
-        if (!overlay || !this.view3d) return;
-        const next = forceState !== undefined ? forceState : !this.view3d.active;
-        overlay.style.display = next ? 'block' : 'none';
-        btn?.classList.toggle('active', next);
-        this.view3d.setActive(next);
-        this.setStatus(next ? '3D Masaüstü Görünümü aktif — sürükleyerek döndürebilir, simülasyonu canlı izleyebilirsiniz.' : '2D Devre Tasarım tuvaline dönüldü.');
-      };
-      document.getElementById('btn-view-3d')?.addEventListener('click', () => toggle3D());
-      document.getElementById('btn-close-3d')?.addEventListener('click', () => toggle3D(false));
-      document.querySelectorAll('[data-cam3d]').forEach(b => {
-        b.addEventListener('click', () => this.view3d && this.view3d.setPreset(b.getAttribute('data-cam3d')));
       });
 
       document.getElementById('btn-code-toggle')?.addEventListener('click', (e) => {
@@ -224,7 +231,6 @@
         e.currentTarget.classList.toggle('active', this.codeDrawerOpen);
         document.getElementById('code-drawer')?.classList.toggle('collapsed', !this.codeDrawerOpen);
         document.getElementById('code-resizer')?.classList.toggle('collapsed', !this.codeDrawerOpen);
-        if (this.view3d && this.view3d.active) this.view3d.render();
       });
 
       // Sağ kod panelini sürükleyerek genişlet/daralt
@@ -245,7 +251,6 @@
           if (!dragging) return;
           const nextW = DA.clamp(Math.round(startW + (startX - e.clientX)), 280, 680);
           drawer.style.width = nextW + 'px';
-          if (this.view3d && this.view3d.active) this.view3d.render();
         });
         window.addEventListener('mouseup', () => {
           if (!dragging) return;
@@ -267,8 +272,15 @@
         reader.onload = () => {
           try {
             const proj = DA.deserializeProject(reader.result);
-            this.loadProjectData(proj, true);
-            this.setStatus(`"${proj.name}" JSON dosyası içe aktarıldı.`);
+            if (DA.ProjectStore) {
+              const created = DA.ProjectStore.createProject(proj);
+              this.currentProjectId = created.id;
+              this.loadProjectData(created, false);
+              this.hideHomeScreen();
+            } else {
+              this.loadProjectData(proj, true);
+            }
+            this.setStatus(`"${proj.name}" yeni proje olarak içe aktarıldı.`);
           } catch (err) {
             alert('JSON yükleme hatası: ' + err.message);
           }
@@ -330,16 +342,19 @@
       }
       sel.addEventListener('change', () => {
         if (!sel.value) return;
-        this.loadExample(sel.value);
+        if (DA.ProjectStore) this.createProjectFromExample(sel.value);
+        else this.loadExample(sel.value);
       });
     }
 
     _bindShortcuts() {
       window.addEventListener('keydown', (e) => {
+        if (this.homeVisible) return;
         const tag = (e.target && e.target.tagName) || '';
         const isTyping = tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT';
 
         if (e.code === 'Space' && !isTyping) {
+          e.preventDefault();
           this.canvas.spaceDown = true;
           this.canvas.svg.style.cursor = 'grab';
         }
@@ -354,7 +369,7 @@
             this.onSelectionChange();
             this.canvas.render();
           }
-        } else if (e.key === 'r' || e.key === 'R') {
+        } else if ((e.key === 'r' || e.key === 'R') && !e.ctrlKey && !e.metaKey && !e.altKey) {
           e.preventDefault();
           this.rotateSelected();
         } else if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -383,6 +398,12 @@
           this.canvas.spaceDown = false;
           if (this.canvas.mode !== 'pan') this.canvas.svg.style.cursor = 'default';
         }
+      });
+
+      window.addEventListener('blur', () => {
+        this.canvas.spaceDown = false;
+        if (this.canvas.mode === 'pan') this.canvas.mode = 'idle';
+        if (this.canvas.svg) this.canvas.svg.style.cursor = 'default';
       });
     }
 
@@ -425,7 +446,18 @@
       this.projectName = snap.name;
       this.currentExampleId = snap.exampleId;
       this.circuit = { components: DA.deepClone(snap.components), wires: DA.deepClone(snap.wires) };
-      this.sketches = DA.deepClone(snap.sketches || {});
+      // Mevcut kartlardaki son kod düzenlemelerini koru; yalnızca geri gelen silinmiş kartların kodunu anlık görüntüden al
+      const mergedSketches = DA.deepClone(snap.sketches || {});
+      for (const c of this.circuit.components) {
+        if (this.sketches && this.sketches[c.id]) {
+          mergedSketches[c.id] = this.sketches[c.id];
+        }
+      }
+      this.sketches = mergedSketches;
+      const titleEl = document.getElementById('project-title');
+      if (titleEl) titleEl.textContent = this.projectName;
+      const exSel = document.getElementById('example-select');
+      if (exSel) exSel.value = this.currentExampleId || '';
       this.canvas.selectedCompIds.clear();
       this.canvas.selectedWireId = null;
       this.recomputeNetlist();
@@ -457,7 +489,6 @@
       this.editor.clearConsole();
       this.editor.syncWithCircuit();
       this.canvas.fitToCircuit(this.circuit);
-      if (this.view3d && this.view3d.active) this.view3d.fitToCircuit();
       this.renderAll();
       if (saveNow) this.saveAuto();
     }
@@ -497,18 +528,27 @@
       this.setStatus('Örnek devre kodu geri yüklendi.');
     }
 
-    newProject() {
+    newProject(customName) {
       this.stopSimulation();
-      this.loadProjectData({
-        name: 'Yeni Devre',
+      const count = DA.ProjectStore ? DA.ProjectStore.listProjects().length + 1 : 1;
+      const baseProj = {
+        name: customName || `Yeni Devre ${count}`,
         exampleId: null,
         components: [{ id: DA.uid('bb'), type: 'breadboard_830', x: 240, y: 120, rotation: 0, props: {} }],
         wires: [],
         sketches: {}
-      }, true);
+      };
+      if (DA.ProjectStore) {
+        const created = DA.ProjectStore.createProject(baseProj);
+        this.currentProjectId = created.id;
+        this.loadProjectData(created, false);
+        this.hideHomeScreen();
+      } else {
+        this.loadProjectData(baseProj, true);
+      }
       const sel = document.getElementById('example-select');
       if (sel) sel.value = '';
-      this.setStatus('Yeni boş devre oluşturuldu (830 delikli breadboard hazır).');
+      this.setStatus('Yeni kişisel devre projesi oluşturuldu (830 delikli breadboard hazır).');
     }
 
     addComponent(type, x, y) {
@@ -577,29 +617,38 @@
       const comps = this.circuit.components.filter(c => this.canvas.selectedCompIds.has(c.id));
       const ids = new Set(comps.map(c => c.id));
       const wires = this.circuit.wires.filter(w => ids.has(w.from.compId) && ids.has(w.to.compId));
-      this.clipboard = { comps: DA.deepClone(comps), wires: DA.deepClone(wires) };
+      const sketches = {};
+      for (const c of comps) {
+        if (this.sketches && this.sketches[c.id]) sketches[c.id] = DA.deepClone(this.sketches[c.id]);
+      }
+      this.clipboard = { comps: DA.deepClone(comps), wires: DA.deepClone(wires), sketches, pasteCount: 0 };
       this.setStatus(`${comps.length} bileşen kopyalandı.`);
     }
 
-    pasteClipboard() {
-      if (!this.clipboard || !this.clipboard.comps.length) return;
+    _pasteBundle(bundle, offsetStep) {
+      if (!bundle || !bundle.comps || !bundle.comps.length) return;
+      const offset = 30 * (offsetStep || 1);
       const idMap = new Map();
       this.canvas.selectedCompIds.clear();
-      for (const orig of this.clipboard.comps) {
+      this.canvas.selectedWireId = null;
+      for (const orig of bundle.comps) {
         const copy = DA.deepClone(orig);
         copy.id = DA.uid(orig.type.slice(0, 6));
-        copy.x += 30;
-        copy.y += 30;
+        copy.x += offset;
+        copy.y += offset;
         idMap.set(orig.id, copy.id);
         this.circuit.components.push(copy);
+        if (bundle.sketches && bundle.sketches[orig.id]) {
+          this.sketches[copy.id] = DA.deepClone(bundle.sketches[orig.id]);
+        }
         this.canvas.selectedCompIds.add(copy.id);
       }
-      for (const ow of this.clipboard.wires) {
+      for (const ow of bundle.wires) {
         const w = DA.deepClone(ow);
         w.id = DA.uid('w');
         w.from.compId = idMap.get(ow.from.compId);
         w.to.compId = idMap.get(ow.to.compId);
-        w.points = (w.points || []).map(p => ({ x: p.x + 30, y: p.y + 30 }));
+        w.points = (w.points || []).map(p => ({ x: p.x + offset, y: p.y + offset }));
         this.circuit.wires.push(w);
       }
       this.recomputeNetlist();
@@ -607,12 +656,26 @@
       this.pushUndo();
       this.renderAll();
       this.saveAuto();
+    }
+
+    pasteClipboard() {
+      if (!this.clipboard || !this.clipboard.comps.length) return;
+      this.clipboard.pasteCount = (this.clipboard.pasteCount || 0) + 1;
+      this._pasteBundle(this.clipboard, this.clipboard.pasteCount);
       this.setStatus('Yapıştırıldı.');
     }
 
     duplicateSelected() {
-      this.copySelected();
-      this.pasteClipboard();
+      if (!this.canvas.selectedCompIds.size) return;
+      const comps = this.circuit.components.filter(c => this.canvas.selectedCompIds.has(c.id));
+      const ids = new Set(comps.map(c => c.id));
+      const wires = this.circuit.wires.filter(w => ids.has(w.from.compId) && ids.has(w.to.compId));
+      const sketches = {};
+      for (const c of comps) {
+        if (this.sketches && this.sketches[c.id]) sketches[c.id] = DA.deepClone(this.sketches[c.id]);
+      }
+      this._pasteBundle({ comps: DA.deepClone(comps), wires: DA.deepClone(wires), sketches }, 1);
+      this.setStatus(`${comps.length} bileşen çoğaltıldı.`);
     }
 
     deleteSelected() {
@@ -624,10 +687,21 @@
       }
       if (this.canvas.selectedCompIds.size) {
         const delSet = new Set(this.canvas.selectedCompIds);
+        let stoppedRunningBoard = false;
+        for (const id of delSet) {
+          if (this.vms.has(id)) {
+            this.vms.get(id).stop();
+            this.vms.delete(id);
+            stoppedRunningBoard = true;
+          }
+        }
         this.circuit.components = this.circuit.components.filter(c => !delSet.has(c.id));
         this.circuit.wires = this.circuit.wires.filter(w => !delSet.has(w.from.compId) && !delSet.has(w.to.compId));
         for (const id of delSet) delete this.sketches[id];
         this.canvas.selectedCompIds.clear();
+        if (stoppedRunningBoard && this.vms.size === 0 && this.codeRunning) {
+          this.stopSimulation();
+        }
         changed = true;
       }
       if (changed) {
@@ -646,7 +720,16 @@
     }
 
     saveAuto() {
-      DA.saveToLocalStorage(this.getProjectSnapshot());
+      const snap = this.getProjectSnapshot();
+      if (DA.ProjectStore) {
+        if (!this.currentProjectId) {
+          const created = DA.ProjectStore.createProject(snap);
+          this.currentProjectId = created.id;
+        } else {
+          DA.ProjectStore.saveProject(Object.assign({ id: this.currentProjectId }, snap));
+        }
+      }
+      DA.saveToLocalStorage(snap);
     }
 
     saveAutoDebounced() {
@@ -710,6 +793,10 @@
             this.renderRightPanel();
           } else if (this.activeRightTab === 'controls') {
             this._updatePinLiveBadges();
+          } else if (this.activeRightTab === 'vlab' && this._uiRefreshTick % 24 === 0) {
+            const activeEl = document.activeElement;
+            const inInput = activeEl && (activeEl.id === 'vlab-url-input' || activeEl.classList.contains('vlab-ble-in'));
+            if (!inInput) this._renderVirtualLab();
           }
         }
         this._rafId = requestAnimationFrame(loop);
@@ -717,6 +804,7 @@
       this._rafId = requestAnimationFrame(loop);
 
       // Simülasyon başlarken etki panelini veya güncel bilgileri göster
+      if (this.simulator.audioEnabled) this.simulator.unlockAudio();
       this.renderRightPanel();
       this.setStatus(this.codeRunning ? 'Simülasyon ve mikrodenetleyici kodu çalışıyor...' : 'Devre simülasyonu çalışıyor (manuel mod).');
     }
@@ -731,6 +819,8 @@
       this.codeRunning = false;
       this.simulator.running = false;
       this.simulator._stopAudio();
+      if (DA.virtualNet) DA.virtualNet.reset();
+      if (DA.virtualBLE) DA.virtualBLE.reset();
       this.simulator.step(this.circuit, 0);
       this._updateSimButtons();
       this.renderAll();
@@ -927,8 +1017,12 @@
           this.recomputeNetlist();
           this.canvas.render();
           if (def.simKind === 'resistor') this._renderInspector();
+          if (evt === 'change') this.pushUndo();
           this.saveAutoDebounced();
         });
+        if (evt === 'input') {
+          inp.addEventListener('change', () => this.pushUndo());
+        }
       });
     }
 
@@ -1292,7 +1386,6 @@
           DA.virtualNet.dispatchHttpRequest(url, 'GET', '');
           this.simulator.step(this.circuit, 0);
           this.canvas.render();
-          if (this.view3d && this.view3d.active) this.view3d.render();
         }
         this._renderVirtualLab();
       };
@@ -1311,7 +1404,7 @@
         e.preventDefault();
         const href = link.getAttribute('href') || link.getAttribute('data-href');
         if (href) {
-          const base = this._vlabUrl.match(/^https?:\/\/[^/]+/i)?.[0] || 'http://192.168.4.1';
+          const base = String(this._vlabUrl || 'http://192.168.4.1').match(/^https?:\/\/[^/]+/i)?.[0] || 'http://192.168.4.1';
           const full = href.startsWith('http') ? href : (base + (href.startsWith('/') ? href : '/' + href));
           navigateTo(full);
         }
@@ -1326,6 +1419,7 @@
             DA.virtualBLE.clientWrite(uuid, inp.value);
             this.simulator.step(this.circuit, 0);
             this.canvas.render();
+            this._renderVirtualLab();
           }
         });
       });
@@ -1340,6 +1434,309 @@
       pane.querySelector('#vlab-fs-reset')?.addEventListener('click', () => {
         if (DA.virtualFS) DA.virtualFS.resetAll();
         this._renderVirtualLab();
+      });
+    }
+
+    // ==================== ANA EKRAN & KİŞİSEL PROJE YÖNETİMİ ====================
+    _buildHomeUI() {
+      document.getElementById('home-btn-new')?.addEventListener('click', () => this.newProject());
+      document.getElementById('home-btn-continue')?.addEventListener('click', () => this.hideHomeScreen());
+      document.getElementById('home-btn-import')?.addEventListener('click', () => {
+        const inp = document.getElementById('file-import-json');
+        if (inp) inp.click();
+      });
+
+      const searchEl = document.getElementById('home-search');
+      searchEl?.addEventListener('input', () => {
+        this.homeSearchQuery = searchEl.value.trim().toLowerCase();
+        this.renderHomeScreen();
+      });
+
+      document.querySelectorAll('#home-tpl-filters .tpl-filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this.homeTplFilter = btn.getAttribute('data-tfilter') || 'all';
+          document.querySelectorAll('#home-tpl-filters .tpl-filter-btn').forEach(b => b.classList.toggle('active', b === btn));
+          this.renderHomeScreen();
+        });
+      });
+
+      // Yeniden adlandırma modalı
+      const modal = document.getElementById('rename-modal');
+      const modalIn = document.getElementById('rename-modal-input');
+      const closeModal = () => {
+        if (modal) modal.style.display = 'none';
+        this._renameTargetId = null;
+      };
+      const commitRename = () => {
+        const id = this._renameTargetId;
+        const val = modalIn ? modalIn.value.trim() : '';
+        if (id && val && DA.ProjectStore) {
+          DA.ProjectStore.renameProject(id, val);
+          if (id === this.currentProjectId) {
+            this.projectName = val;
+            const titleEl = document.getElementById('project-title');
+            if (titleEl) titleEl.textContent = val;
+          }
+          if (this.homeVisible) this.renderHomeScreen();
+        }
+        closeModal();
+      };
+      document.getElementById('rename-modal-cancel')?.addEventListener('click', closeModal);
+      document.getElementById('rename-modal-save')?.addEventListener('click', commitRename);
+      modal?.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
+      modalIn?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') commitRename();
+        else if (e.key === 'Escape') closeModal();
+      });
+    }
+
+    openRenameModal(projectId) {
+      if (!DA.ProjectStore) return;
+      const proj = DA.ProjectStore.getProject(projectId);
+      if (!proj) return;
+      this._renameTargetId = projectId;
+      const modal = document.getElementById('rename-modal');
+      const inp = document.getElementById('rename-modal-input');
+      if (modal && inp) {
+        inp.value = proj.name || '';
+        modal.style.display = 'flex';
+        setTimeout(() => { inp.focus(); inp.select(); }, 20);
+      }
+    }
+
+    showHomeScreen() {
+      if (this.simulator && this.simulator.running) this.stopSimulation();
+      if (this.currentProjectId) this.saveAuto();
+      this.homeVisible = true;
+      this._pendingDeleteId = null;
+      const el = document.getElementById('home-screen');
+      if (el) el.classList.remove('hidden');
+      const contBtn = document.getElementById('home-btn-continue');
+      if (contBtn) contBtn.style.display = this.currentProjectId ? 'inline-flex' : 'none';
+      this.renderHomeScreen();
+    }
+
+    hideHomeScreen() {
+      this.homeVisible = false;
+      this._pendingDeleteId = null;
+      const el = document.getElementById('home-screen');
+      if (el) el.classList.add('hidden');
+      if (this.canvas) {
+        this.canvas.fitToCircuit(this.circuit);
+        this.canvas.render();
+      }
+    }
+
+    openProjectById(projectId) {
+      if (!DA.ProjectStore) return;
+      const proj = DA.ProjectStore.getProject(projectId);
+      if (!proj) return;
+      this.currentProjectId = proj.id;
+      DA.ProjectStore.setActiveId(proj.id);
+      this.loadProjectData(proj, false);
+      const exSel = document.getElementById('example-select');
+      if (exSel) exSel.value = proj.exampleId || '';
+      this.hideHomeScreen();
+      this.setStatus(`"${proj.name}" projesi açıldı.`);
+    }
+
+    createProjectFromExample(exampleId) {
+      const ex = (DA.EXAMPLES || []).find(e => e.id === exampleId);
+      if (!ex) return;
+      const cleanTitle = ex.name.replace(/^\d+\.\s*/, '');
+      if (DA.ProjectStore) {
+        const created = DA.ProjectStore.createProject({
+          name: cleanTitle,
+          exampleId: ex.id,
+          components: DA.deepClone(ex.components),
+          wires: DA.deepClone(ex.wires),
+          sketches: DA.deepClone(ex.sketches)
+        });
+        this.currentProjectId = created.id;
+        this.loadProjectData(created, false);
+        const exSel = document.getElementById('example-select');
+        if (exSel) exSel.value = ex.id;
+        this.hideHomeScreen();
+        this.setStatus(`"${created.name}" şablondan kişisel proje olarak oluşturuldu.`);
+      } else {
+        this.loadExample(exampleId);
+        this.hideHomeScreen();
+      }
+    }
+
+    _formatProjectDate(iso) {
+      if (!iso) return '';
+      try {
+        const d = new Date(iso);
+        return d.toLocaleString('tr-TR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+      } catch (_) {
+        return '';
+      }
+    }
+
+    _detectBoardLabel(components) {
+      for (const c of (components || [])) {
+        const def = DA.CATALOG && DA.CATALOG[c.type];
+        if (def && def.isBoard) return def.name.split(' (')[0];
+      }
+      return 'Analog / Kodsuz';
+    }
+
+    _templateCategory(ex) {
+      const id = String(ex.id || '');
+      const hasEsp32 = (ex.components || []).some(c => c.type.startsWith('esp32'));
+      const hasEsp8266 = (ex.components || []).some(c => c.type.startsWith('esp8266'));
+      const hasUno = (ex.components || []).some(c => c.type.startsWith('arduino_'));
+      if (hasEsp32 || id.includes('esp32')) return 'esp32';
+      if (hasEsp8266 || id.includes('esp8266')) return 'esp8266';
+      if (hasUno || id.includes('uno')) return 'uno';
+      return 'analog';
+    }
+
+    renderHomeScreen() {
+      const projGrid = document.getElementById('home-projects-grid');
+      const tplGrid = document.getElementById('home-templates-grid');
+      const projCountEl = document.getElementById('home-proj-count');
+      const tplCountEl = document.getElementById('home-tpl-count');
+      if (!projGrid || !tplGrid) return;
+
+      const q = this.homeSearchQuery || '';
+      const allProjects = DA.ProjectStore ? DA.ProjectStore.listProjects() : [];
+      const filteredProjs = allProjects.filter(p => {
+        if (!q) return true;
+        const board = this._detectBoardLabel(p.components).toLowerCase();
+        return (p.name || '').toLowerCase().includes(q) || board.includes(q);
+      });
+
+      if (projCountEl) projCountEl.textContent = `${allProjects.length} proje`;
+      projGrid.innerHTML = '';
+
+      if (!filteredProjs.length) {
+        const empty = document.createElement('div');
+        empty.className = 'proj-empty-card';
+        empty.textContent = allProjects.length
+          ? 'Arama filtresine uyan kayıtlı proje bulunamadı.'
+          : 'Henüz kayıtlı projeniz yok. Yukarıdaki "Yeni Proje" butonuna tıklayın veya aşağıdan bir şablon seçin.';
+        projGrid.appendChild(empty);
+      } else {
+        for (const proj of filteredProjs) {
+          const isActive = proj.id === this.currentProjectId;
+          const boardLbl = this._detectBoardLabel(proj.components);
+          const compCount = (proj.components || []).length;
+          const wireCount = (proj.wires || []).length;
+          const isConfirmDel = this._pendingDeleteId === proj.id;
+          const thumbSvg = DA.renderProjectThumbnailSVG ? DA.renderProjectThumbnailSVG(proj) : '';
+
+          const card = document.createElement('article');
+          card.className = 'proj-card' + (isActive ? ' is-active' : '');
+          card.innerHTML = `
+            <div class="proj-thumb" data-open="${DA.escapeHtml(proj.id)}" title="Projeyi aç">
+              ${thumbSvg}
+              ${isActive ? '<span class="proj-active-tag">Açık</span>' : ''}
+            </div>
+            <div class="proj-card-body">
+              <div class="proj-card-top">
+                <div class="proj-card-title" data-open="${DA.escapeHtml(proj.id)}">${DA.escapeHtml(proj.name)}</div>
+              </div>
+              <div class="proj-meta">
+                <span class="proj-board-chip">${DA.escapeHtml(boardLbl)}</span>
+                <span>${compCount} parça</span>
+                <span>•</span>
+                <span>${wireCount} kablo</span>
+                <span>•</span>
+                <span>${DA.escapeHtml(this._formatProjectDate(proj.updatedAt))}</span>
+              </div>
+              <div class="proj-actions">
+                <button class="btn-primary proj-open-btn" data-open="${DA.escapeHtml(proj.id)}">Aç</button>
+                <div class="proj-icon-actions">
+                  <button class="proj-act-btn" data-rename="${DA.escapeHtml(proj.id)}" title="Yeniden adlandır">Adlandır</button>
+                  <button class="proj-act-btn" data-dup="${DA.escapeHtml(proj.id)}" title="Projeyi çoğalt">Çoğalt</button>
+                  <button class="proj-act-btn" data-export="${DA.escapeHtml(proj.id)}" title="JSON dışa aktar">JSON</button>
+                  <button class="proj-act-btn ${isConfirmDel ? 'confirm-del' : 'danger'}" data-del="${DA.escapeHtml(proj.id)}" title="Projeyi sil">${isConfirmDel ? 'Emin misin?' : 'Sil'}</button>
+                </div>
+              </div>
+            </div>
+          `;
+          projGrid.appendChild(card);
+        }
+
+        projGrid.querySelectorAll('[data-open]').forEach(el => {
+          el.addEventListener('click', () => this.openProjectById(el.getAttribute('data-open')));
+        });
+        projGrid.querySelectorAll('[data-rename]').forEach(el => {
+          el.addEventListener('click', () => this.openRenameModal(el.getAttribute('data-rename')));
+        });
+        projGrid.querySelectorAll('[data-dup]').forEach(el => {
+          el.addEventListener('click', () => {
+            if (!DA.ProjectStore) return;
+            DA.ProjectStore.duplicateProject(el.getAttribute('data-dup'));
+            this._pendingDeleteId = null;
+            this.renderHomeScreen();
+          });
+        });
+        projGrid.querySelectorAll('[data-export]').forEach(el => {
+          el.addEventListener('click', () => {
+            const p = DA.ProjectStore && DA.ProjectStore.getProject(el.getAttribute('data-export'));
+            if (p) DA.exportProjectJSON(p);
+          });
+        });
+        projGrid.querySelectorAll('[data-del]').forEach(el => {
+          el.addEventListener('click', () => {
+            const id = el.getAttribute('data-del');
+            if (this._pendingDeleteId !== id) {
+              this._pendingDeleteId = id;
+              this.renderHomeScreen();
+              return;
+            }
+            if (DA.ProjectStore) {
+              DA.ProjectStore.deleteProject(id);
+              if (this.currentProjectId === id) {
+                const next = DA.ProjectStore.listProjects()[0] || null;
+                this.currentProjectId = next ? next.id : null;
+                if (next) this.loadProjectData(next, false);
+                const contBtn = document.getElementById('home-btn-continue');
+                if (contBtn) contBtn.style.display = this.currentProjectId ? 'inline-flex' : 'none';
+              }
+            }
+            this._pendingDeleteId = null;
+            this.renderHomeScreen();
+          });
+        });
+      }
+
+      // Hazır başlangıç şablonları
+      const examples = DA.EXAMPLES || [];
+      const filteredTpls = examples.filter(ex => {
+        const cat = this._templateCategory(ex);
+        if (this.homeTplFilter !== 'all' && cat !== this.homeTplFilter) return false;
+        if (!q) return true;
+        return (ex.name || '').toLowerCase().includes(q) || (ex.description || '').toLowerCase().includes(q);
+      });
+      if (tplCountEl) tplCountEl.textContent = `${filteredTpls.length} şablon`;
+      tplGrid.innerHTML = '';
+
+      for (const ex of filteredTpls) {
+        const boardLbl = this._detectBoardLabel(ex.components);
+        const card = document.createElement('div');
+        card.className = 'tpl-card';
+        card.innerHTML = `
+          <div>
+            <div class="tpl-card-head">
+              <div class="tpl-card-title">${DA.escapeHtml(ex.name)}</div>
+              <span class="proj-board-chip">${DA.escapeHtml(boardLbl)}</span>
+            </div>
+            <p class="tpl-card-desc">${DA.escapeHtml(ex.description || '')}</p>
+          </div>
+          <div class="tpl-card-foot">
+            <span class="proj-meta">${(ex.components || []).length} parça • ${(ex.wires || []).length} kablo</span>
+            <button class="tb-btn" data-tpl="${DA.escapeHtml(ex.id)}">Şablondan Başlat</button>
+          </div>
+        `;
+        tplGrid.appendChild(card);
+      }
+
+      tplGrid.querySelectorAll('[data-tpl]').forEach(btn => {
+        btn.addEventListener('click', () => this.createProjectFromExample(btn.getAttribute('data-tpl')));
       });
     }
   }

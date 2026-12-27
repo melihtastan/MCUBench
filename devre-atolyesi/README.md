@@ -1,20 +1,20 @@
-# MCUBench — Çevrimdışı SPICE, 3D & Arduino/ESP Tasarım Stüdyosu
+# MCUBench — Çevrimdışı SPICE & Arduino/ESP Tasarım Stüdyosu
 
-**MCUBench**, mekatronik ve elektronik öğrencilerinin tamamen çevrimdışı olarak breadboard üzerinde devre kurabildiği, gerçek **SPICE MNA geçici rejim (RC/RL/diyot/Zener)** simülasyonu çalıştırabildiği, ileri C++ / Arduino / ESP32 / FreeRTOS / Wi-Fi / BLE / SD kodları yazıp devrenin üzerinde canlı test edebildiği ve devreyi **2D şematik** ile **3D masaüstü görünümünde** inceleyebildiği, kurulum ve derleme gerektirmeyen Türkçe bir devre tasarım stüdyosudur.
+**MCUBench**, mekatronik ve elektronik öğrencilerinin tamamen çevrimdışı olarak breadboard üzerinde devre kurabildiği, gerçek **SPICE MNA geçici rejim (RC/RL/diyot/Zener)** simülasyonu çalıştırabildiği, ileri C++ / Arduino / ESP32 / FreeRTOS / Wi-Fi / BLE / SD kodları yazıp devrenin üzerinde canlı test edebildiği ve tarayıcıda kişiye özel çoklu projeler yönetebildiği, kurulum ve derleme gerektirmeyen Türkçe bir devre tasarım stüdyosudur.
 
-- **Sıfır Bağımlılık & Tam Çevrimdışı:** `devre-atolyesi/index.html` dosyasına çift tıklanarak doğrudan tarayıcıda açılır. Harici CDN, kütüphane indirme, derleme adımı veya internet isteği yoktur. Tüm 2D parça sembolleri inline SVG, 3D masaüstü görünümü saf HTML5 Canvas 2D perspektif projeksiyon ile çizilir.
+- **Sıfır Bağımlılık & Tam Çevrimdışı:** `devre-atolyesi/index.html` dosyasına çift tıklanarak doğrudan tarayıcıda açılır. Harici CDN, kütüphane indirme, derleme adımı veya internet isteği yoktur. Tüm parça sembolleri inline SVG olarak çizilir.
 - **Node.js Gerektirmez:** Uygulama tarayıcıda tek başına çalışır; Node.js yalnızca isteğe bağlı otomatik test paketini (`node devre-atolyesi/tests/run-tests.mjs`) çalıştırmak için kullanılır.
 
 ---
 
 ## 📋 Temel Özellikler
 
+- **Ana Ekran (`Projelerim`):** Her kullanıcının kendi tarayıcısında (`localStorage`) birbirinden bağımsız birden çok proje oluşturup yönetebildiği, canlı SVG devre önizlemeli, yeniden adlandırma/çoğaltma/silme ve 20 filtrelenebilir şablon destekli başlangıç ekranı.
 - **Sonsuz 2D SVG Tuval & Akıllı Breadboard:** Yakınlaştırma, kaydırma, 10 px ızgara yapışma, `0°/90°/180°/270°` ızgara-uyumlu döndürme, çoklu seçim, kopyala/çoğalt/yapıştır, geri al/yinele, köşeli/eğri renkli kablolar, net vurgulama, **830/400/170 delikli breadboard** ve **canlı hover gerilim/PWM prob balonu (`#probe-tooltip`)**.
 - **⚡ Gerçek SPICE MNA & Geçici Rejim Çözücü (`js/spice-solver.js`):** Kısmi pivotlamalı Gauss eliminasyonu, Newton-Raphson doğrusal olmayan çözücü ve alt-adımlı Backward Euler zaman entegrasyonu ile:
   - Gerçek Kirchhoff (KCL/KVL) düğüm gerilimleri ve dal akımları (mA)
   - **RC / RL / RLC geçici rejim:** Kondansatör üstel şarj/deşarj ($\tau = RC$), bobin akım yükselmesi ($\tau = L/R$) ve **Sinyal Jeneratörü (Sinüs/Kare/Üçgen)** ile Osiloskopta canlı dalga formları
   - **Doğrusal olmayan yarı iletkenler:** 1N4007 (`0.7V`), Schottky (`0.3V`), Zener ters kırılımı (`5.1V`), LED I-V eğrisi, NPN/PNP BJT, N-MOS/P-MOS ve op-amp/karşılaştırıcılar
-- **🧊 3D Masaüstü ve Bileşen Görünümü (`js/view3d.js`):** Üst çubuktaki `🧊 3D` düğmesiyle WebGL/CDN olmadan saf Canvas 2D perspektif 3D görünüme geçiş; orbit/pan/zoom, kamera presetleri, parlayan LED'ler, 4 bantlı dirençler, dönen servo/motor, canlı OLED/LCD/WS2812B ve 3D parabolik kablolar.
 - **İleri C++ & Sanal Bellek Motoru (`js/mcu-lang.js`, `js/mcu-runtime.js`):**
   - `class` (kurucu, yıkıcı, `public`/`private`, `this->`, tekli kalıtım ve `override`), temel `template<typename T>`, sanal bellek işaretçileri (`&`, `*`, `->`, `ptr++`, `p[i]`, `new`/`delete`, `malloc`/`free`, `nullptr` ve serbest bırakılmış bellek koruması), `lambda`, `try`/`catch`/`throw`, `goto`/`label`, `typedef`, `struct`, parametreli `#define` ve çoklu `.ino`/`.h` sekmeleri.
 - **🌐 Sanal Ağ, Mini Tarayıcı, BLE ve SD/NVS Laboratuvarı (`js/virtual-peripherals.js`, `🌐 Ağ/SD` sekmesi):**
@@ -43,9 +43,9 @@
 
 ## ⌨️ Kullanım ve Klavye Kısayolları
 
-- **Gezinme:** Fare tekerleği (Zoom), `Space + Sürükle` veya orta tuş (2D Pan); 3D görünümde sol sürükle (Orbit), sağ/Shift sürükle (Pan).
+- **Gezinme:** Fare tekerleği (Zoom), `Space + Sürükle` veya orta tuş (2D Pan).
 - **Düzenleme:** `R` (90° döndür), `Shift + Tık` / çerçeve (çoklu seçim), `Ctrl+C`/`V`/`D`, `Delete`/`Backspace`, `Ctrl+Z`/`Y`, `Esc` (iptal).
-- **Çalıştırma:** `▶ Başlat` (simülasyon + kod), `🧊 3D` (3D görünüm), sağda `🌐 Ağ/SD` sekmesi (Mini Tarayıcı, BLE ve SD/NVS Gezgini).
+- **Çalıştırma:** `▶ Başlat` (simülasyon + kod), `Projeler` (Ana Ekran), sağda `🌐 Ağ/SD` sekmesi (Mini Tarayıcı, BLE ve SD/NVS Gezgini).
 
 ---
 
@@ -53,8 +53,8 @@
 
 | Dosya | Sorumluluk |
 | :--- | :--- |
-| `index.html` | Uygulama iskeleti, inline SVG favicon, 2D SVG tuval, 3D overlay, `🌐 Ağ/SD` sekmesi |
-| `css/styles.css` | Koyu stüdyo teması, 3D HUD, prob balonu ve Sanal Ağ/BLE/SD laboratuvar stilleri |
+| `index.html` | Uygulama iskeleti, Ana Ekran (`#home-screen`), 2D SVG tuval, `🌐 Ağ/SD` sekmesi |
+| `css/styles.css` | Aydınlık CAD / Nötr Karbon Koyu temalar, Ana Ekran, prob balonu ve Sanal Ağ/BLE/SD stilleri |
 | `js/utils.js` | `DA` ad alanı, 10 px ızgara, 4-açı döndürme, direnç renk kodu, Türkçe arama |
 | `js/breadboard.js` | 830 / 400 / 170 delikli breadboard delik koordinatları ve iç bağlantılar |
 | `js/catalog-boards.js` | 9 MCU kartının pinout, ADC, PWM, I2C ve `LED_BUILTIN` tanımları |
@@ -66,12 +66,11 @@
 | `js/virtual-peripherals.js` | Sanal Dosya Sistemi (`SD`/`SPIFFS`/`LittleFS`/`NVS`), Sanal Wi-Fi/WebServer/HTTP ve BLE GATT motoru |
 | `js/mcu-runtime.js` | Kooperatif C++ sanal makinesi (`McuVM`), sanal bellek, FreeRTOS görev zamanlayıcı ve 47 başlık köprüsü |
 | `js/canvas.js` | 2D SVG tuval, kablolama, çoklu seçim, canlı tıklama ve `#probe-tooltip` |
-| `js/view3d.js` | Saf Canvas 2D perspektif 3D masaüstü görünümü (`DA.Workbench3DView`) |
 | `js/editor.js` | Çok sekmeli `.ino`/`.h` editör, sözdizimi renklendirme, hata konsolu ve Seri Monitör |
-| `js/storage.js` | `localStorage` otomatik kayıt, JSON/SVG/PNG dışa aktarma |
+| `js/storage.js` | `localStorage` çoklu proje deposu (`DA.ProjectStore`), canlı SVG kart önizlemeleri, JSON/SVG/PNG dışa aktarma |
 | `js/examples.js` | 20 adet doğrulanmış, kablolanmış ve çalışan örnek devre |
-| `js/app.js` | Ana stüdyo denetleyicisi ve `🌐 Ağ/SD` Mini Tarayıcı / BLE / SD arayüzü |
-| `tests/run-tests.mjs` | Node.js ile çalışan 65 maddelik otomatik doğrulama paketi |
+| `js/app.js` | Ana stüdyo denetleyicisi, Ana Ekran ve `🌐 Ağ/SD` Mini Tarayıcı / BLE / SD arayüzü |
+| `tests/run-tests.mjs` | Node.js ile çalışan 72 maddelik otomatik doğrulama paketi |
 
 ---
 

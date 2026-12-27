@@ -116,7 +116,11 @@
   ];
 
   DA.getResistorBands = function getResistorBands(ohms) {
-    const val = Math.max(1, Number(ohms) || 220);
+    const raw = Number(ohms);
+    if (Number.isFinite(raw) && raw <= 0) {
+      return { colors: ['#111827'], names: ['Siyah (0Ω Köprü)'] };
+    }
+    const val = Math.max(1, Number.isFinite(raw) ? raw : 220);
     let exp = Math.floor(Math.log10(val)) - 1;
     let sig = Math.round(val / Math.pow(10, exp));
     if (sig >= 100) {
