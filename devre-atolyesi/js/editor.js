@@ -185,7 +185,7 @@ const int LED_PIN = ${led};
 void setup() {
   pinMode(LED_PIN, OUTPUT);
   Serial.begin(115200);
-  Serial.println("Devre Atölyesi hazır!");
+  Serial.println("MCUBench hazir!");
 }
 
 void loop() {

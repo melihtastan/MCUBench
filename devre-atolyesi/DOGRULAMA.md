@@ -1,6 +1,6 @@
-# Devre Atölyesi — Doğrulama, Test Sonuçları ve Dürüst Destek Matrisi
+# MCUBench — Doğrulama, Test Sonuçları ve Dürüst Destek Matrisi
 
-Bu belge, **Devre Atölyesi** uygulamasının otomatik Node.js test sonuçlarını, gerçek tarayıcı doğrulama kanıtlarını ve hangi kart, dil özelliği, SPICE modeli, entegre ve kütüphanelerin **gerçekten çalıştığını / hangilerinin sınırda kaldığını** dürüstçe raporlar.
+Bu belge, **MCUBench** uygulamasının otomatik Node.js test sonuçlarını, gerçek tarayıcı doğrulama kanıtlarını ve hangi kart, dil özelliği, SPICE modeli, entegre ve kütüphanelerin **gerçekten çalıştığını / hangilerinin sınırda kaldığını** dürüstçe raporlar.
 
 ---
 

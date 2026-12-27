@@ -1,14 +1,15 @@
-/* Devre Atölyesi — Kayıt (localStorage), JSON İçe/Dışa Aktarma ve SVG/PNG Dışa Aktarma */
+/* MCUBench — Kayıt (localStorage), JSON İçe/Dışa Aktarma ve SVG/PNG Dışa Aktarma */
 (function (root) {
   'use strict';
 
   const DA = (root.DA = root.DA || {});
-  const STORAGE_KEY = 'devre_atolyesi_v1_project';
+  const STORAGE_KEY = 'mcubench_v1_project';
+  const LEGACY_STORAGE_KEY = 'devre_atolyesi_v1_project';
 
   DA.serializeProject = function serializeProject(project) {
     return JSON.stringify({
       version: 1,
-      app: 'Devre Atölyesi',
+      app: 'MCUBench',
       savedAt: new Date().toISOString(),
       name: project.name || 'Yeni Devre',
       exampleId: project.exampleId || null,
@@ -45,7 +46,7 @@
   DA.loadFromLocalStorage = function loadFromLocalStorage() {
     try {
       if (typeof localStorage === 'undefined') return null;
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       if (!raw) return null;
       return DA.deserializeProject(raw);
     } catch (_) {
@@ -55,7 +56,10 @@
 
   DA.clearLocalStorage = function clearLocalStorage() {
     try {
-      if (typeof localStorage !== 'undefined') localStorage.removeItem(STORAGE_KEY);
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
+      }
     } catch (_) {}
   };
 
@@ -104,12 +108,15 @@
     const comps = svgEl.querySelector('#da-layer-components')?.innerHTML || '';
     const wires = svgEl.querySelector('#da-layer-wires')?.innerHTML || '';
 
+    const isDark = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
+    const exportBg = isDark ? '#141517' : '#eceff3';
+
     return {
       width: vw,
       height: vh,
       svgText: `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${vw}" height="${vh}" viewBox="${vx} ${vy} ${vw} ${vh}">
-  <rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="#0f172a"/>
+  <rect x="${vx}" y="${vy}" width="${vw}" height="${vh}" fill="${exportBg}"/>
   <g>${bb}</g>
   <g>${comps}</g>
   <g>${wires}</g>

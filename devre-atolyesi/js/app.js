@@ -173,7 +173,7 @@
       const applyTheme = (mode) => {
         const next = mode === 'dark' ? 'dark' : 'light';
         document.documentElement.setAttribute('data-theme', next);
-        try { localStorage.setItem('devre_atolyesi_theme', next); } catch (_) {}
+        try { localStorage.setItem('mcubench_theme', next); } catch (_) {}
         if (themeBtn) {
           themeBtn.innerHTML = next === 'dark'
             ? '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>'
@@ -182,7 +182,7 @@
         if (this.view3d && this.view3d.active) this.view3d.render();
       };
       try {
-        const savedTheme = localStorage.getItem('devre_atolyesi_theme');
+        const savedTheme = localStorage.getItem('mcubench_theme') || localStorage.getItem('devre_atolyesi_theme');
         if (savedTheme === 'dark' || savedTheme === 'light') applyTheme(savedTheme);
       } catch (_) {}
       themeBtn?.addEventListener('click', () => {

@@ -16,7 +16,7 @@
   class VirtualFS {
     constructor() {
       this.mounts = {
-        sd: { '/README.txt': 'Devre Atolyesi Sanal MicroSD Karti\n' },
+        sd: { '/README.txt': 'MCUBench Sanal MicroSD Karti\n' },
         spiffs: {},
         littlefs: {}
       };
@@ -34,7 +34,7 @@
     _load() {
       try {
         if (typeof localStorage === 'undefined') return;
-        const raw = localStorage.getItem('devre_atolyesi_vfs_v1');
+        const raw = localStorage.getItem('mcubench_vfs_v1') || localStorage.getItem('devre_atolyesi_vfs_v1');
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && parsed.mounts) Object.assign(this.mounts, parsed.mounts);
@@ -46,7 +46,7 @@
     _save() {
       try {
         if (typeof localStorage === 'undefined') return;
-        localStorage.setItem('devre_atolyesi_vfs_v1', JSON.stringify({
+        localStorage.setItem('mcubench_vfs_v1', JSON.stringify({
           mounts: this.mounts,
           nvs: this.nvs
         }));
@@ -55,7 +55,7 @@
 
     resetAll() {
       this.mounts = {
-        sd: { '/README.txt': 'Devre Atolyesi Sanal MicroSD Karti\n' },
+        sd: { '/README.txt': 'MCUBench Sanal MicroSD Karti\n' },
         spiffs: {},
         littlefs: {}
       };
@@ -218,7 +218,7 @@
       this.listeners = [];
       this.mockEndpoints = {
         'http://api.local/weather': { code: 200, mime: 'application/json', body: '{"city":"Istanbul","temp":22.4,"humidity":58,"status":"acik"}' },
-        'http://api.local/status': { code: 200, mime: 'application/json', body: '{"ok":true,"studio":"Devre Atolyesi","offline":true}' },
+        'http://api.local/status': { code: 200, mime: 'application/json', body: '{"ok":true,"studio":"MCUBench","offline":true}' },
         'http://api.local/time': { code: 200, mime: 'application/json', body: '{"unix":1798365600,"iso":"2026-12-27T10:00:00Z"}' }
       };
       this.reset();
@@ -235,7 +235,7 @@
         rssi: -52,
         mac: '24:6F:28:DA:42:01',
         scanNetworks: [
-          { ssid: 'Atolye_WiFi', rssi: -45, enc: 3 },
+          { ssid: 'MCUBench_WiFi', rssi: -45, enc: 3 },
           { ssid: 'Mekatronik_Lab', rssi: -62, enc: 3 },
           { ssid: 'ESP32_Misafir', rssi: -74, enc: 0 }
         ]

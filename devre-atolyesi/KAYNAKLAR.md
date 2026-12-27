@@ -1,6 +1,6 @@
-# Devre Atölyesi — Pinout, I2C ve Entegre Doğrulama Kaynakları
+# MCUBench — Pinout, I2C ve Entegre Doğrulama Kaynakları
 
-Bu belge, **Devre Atölyesi** kataloğundaki 9 mikrodenetleyici kartının pin dizilim kaynaklarını, piyasadaki varyant / şüpheli pin farklarını, standart I2C adreslerini ve simüle edilen entegre referanslarını açıkça belgeler.
+Bu belge, **MCUBench** kataloğundaki 9 mikrodenetleyici kartının pin dizilim kaynaklarını, piyasadaki varyant / şüpheli pin farklarını, standart I2C adreslerini ve simüle edilen entegre referanslarını açıkça belgeler.
 
 ---
 

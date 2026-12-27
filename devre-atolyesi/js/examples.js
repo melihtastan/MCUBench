@@ -583,7 +583,7 @@ void setup() {
   lcd.init();
   lcd.backlight();
   lcd.setCursor(0, 0);
-  lcd.print("Devre Atolyesi");
+  lcd.print("MCUBench");
   delay(400);
 }
 
@@ -1109,8 +1109,8 @@ void setup() {
   ledDurum = prefs.getBool("led", false);
   digitalWrite(2, ledDurum ? HIGH : LOW);
 
-  WiFi.softAP("ESP32_Atolye", "12345678");
-  WiFi.begin("Atolye_WiFi", "sifre123");
+  WiFi.softAP("ESP32_MCUBench", "12345678");
+  WiFi.begin("MCUBench_WiFi", "sifre123");
   Serial.print("Wi-Fi IP: "); Serial.println(WiFi.softAPIP());
 
   server.on("/", [&]() {
@@ -1131,7 +1131,7 @@ void setup() {
   server.begin();
 
   // Sanal BLE GATT servisi
-  BLEDevice::init("ESP32_Atolye_BLE");
+  BLEDevice::init("ESP32_MCUBench_BLE");
   BLEServer* bleSrv = BLEDevice::createServer();
   BLEService* svc = bleSrv->createService("1815");
   ledChar = svc->createCharacteristic("2A56", BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_NOTIFY);

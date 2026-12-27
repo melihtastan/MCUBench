@@ -382,7 +382,7 @@
         },
         begin(ssid) {
           if (net) {
-            net.wifi.ssid = String(ssid || 'Atolye_WiFi');
+            net.wifi.ssid = String(ssid || 'MCUBench_WiFi');
             net.wifi.mode = net.wifi.mode === 2 ? 3 : 1;
             net.wifi.connected = true;
             net._emit();

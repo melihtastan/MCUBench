@@ -1,6 +1,6 @@
-# Devre Atölyesi — Çevrimdışı SPICE, 3D & Arduino/ESP Tasarım Stüdyosu
+# MCUBench — Çevrimdışı SPICE, 3D & Arduino/ESP Tasarım Stüdyosu
 
-**Devre Atölyesi**, mekatronik ve elektronik öğrencilerinin tamamen çevrimdışı olarak breadboard üzerinde devre kurabildiği, gerçek **SPICE MNA geçici rejim (RC/RL/diyot/Zener)** simülasyonu çalıştırabildiği, ileri C++ / Arduino / ESP32 / FreeRTOS / Wi-Fi / BLE / SD kodları yazıp devrenin üzerinde canlı test edebildiği ve devreyi **2D şematik** ile **3D masaüstü görünümünde** inceleyebildiği, kurulum ve derleme gerektirmeyen Türkçe bir devre tasarım stüdyosudur.
+**MCUBench**, mekatronik ve elektronik öğrencilerinin tamamen çevrimdışı olarak breadboard üzerinde devre kurabildiği, gerçek **SPICE MNA geçici rejim (RC/RL/diyot/Zener)** simülasyonu çalıştırabildiği, ileri C++ / Arduino / ESP32 / FreeRTOS / Wi-Fi / BLE / SD kodları yazıp devrenin üzerinde canlı test edebildiği ve devreyi **2D şematik** ile **3D masaüstü görünümünde** inceleyebildiği, kurulum ve derleme gerektirmeyen Türkçe bir devre tasarım stüdyosudur.
 
 - **Sıfır Bağımlılık & Tam Çevrimdışı:** `devre-atolyesi/index.html` dosyasına çift tıklanarak doğrudan tarayıcıda açılır. Harici CDN, kütüphane indirme, derleme adımı veya internet isteği yoktur. Tüm 2D parça sembolleri inline SVG, 3D masaüstü görünümü saf HTML5 Canvas 2D perspektif projeksiyon ile çizilir.
 - **Node.js Gerektirmez:** Uygulama tarayıcıda tek başına çalışır; Node.js yalnızca isteğe bağlı otomatik test paketini (`node devre-atolyesi/tests/run-tests.mjs`) çalıştırmak için kullanılır.
