@@ -1,0 +1,1325 @@
+/* Devre Atölyesi — Ana Uygulama Denetleyicisi */
+(function (root) {
+  'use strict';
+
+  const DA = (root.DA = root.DA || {});
+
+  class DevreAtolyesiApp {
+    constructor() {
+      this.projectName = 'Yeni Devre';
+      this.currentExampleId = null;
+      this.circuit = { components: [], wires: [] };
+      this.sketches = {}; // boardId -> { activeTab, tabs: [{name, code}] }
+
+      this.undoStack = [];
+      this.redoStack = [];
+      this.clipboard = null;
+
+      this.simulator = new DA.CircuitSimulator();
+      this.vms = new Map(); // boardId -> McuVM
+      this.codeRunning = false;
+      this._rafId = null;
+      this._lastFrameTime = 0;
+      this._autoSaveTimer = null;
+      this._uiRefreshTick = 0;
+
+      this.activeCategory = 'all';
+      this.searchQuery = '';
+      this.activeRightTab = 'inspector';
+      this.codeDrawerOpen = true;
+    }
+
+    init() {
+      const svgEl = document.getElementById('circuit-canvas');
+      this.canvas = new DA.CircuitCanvas(svgEl, this);
+      this.editor = new DA.CodeEditorPanel(this);
+
+      this._buildLibraryUI();
+      this._buildToolbarUI();
+      this._buildWireColorPicker();
+      this._buildExamplesMenu();
+      this._bindShortcuts();
+
+      // localStorage'dan kayıtlı projeyi yükle, yoksa 1. örneği aç
+      const saved = DA.loadFromLocalStorage();
+      if (saved && saved.components && saved.components.length > 0) {
+        this.loadProjectData(saved, false);
+        this.setStatus('Kaydedilmiş son çalışma yüklendi.');
+      } else if (DA.EXAMPLES && DA.EXAMPLES.length > 0) {
+        this.loadExample(DA.EXAMPLES[0].id);
+      } else {
+        this.recomputeNetlist();
+        this.renderAll();
+      }
+    }
+
+    setStatus(msg) {
+      const el = document.getElementById('status-text');
+      if (el) el.textContent = msg;
+    }
+
+    // ==================== KÜTÜPHANE PANELİ ====================
+    _buildLibraryUI() {
+      const catEl = document.getElementById('lib-categories');
+      const searchEl = document.getElementById('lib-search');
+      const countEl = document.getElementById('lib-total-count');
+
+      const totalCount = Object.keys(DA.CATALOG).length;
+      if (countEl) countEl.textContent = totalCount + ' parça';
+
+      if (catEl) {
+        catEl.innerHTML = '';
+        for (const cat of DA.CATEGORIES) {
+          const btn = document.createElement('button');
+          btn.className = 'cat-pill' + (cat.id === this.activeCategory ? ' active' : '');
+          btn.textContent = cat.label;
+          btn.addEventListener('click', () => {
+            this.activeCategory = cat.id;
+            catEl.querySelectorAll('.cat-pill').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            this._renderLibraryList();
+          });
+          catEl.appendChild(btn);
+        }
+      }
+
+      if (searchEl) {
+        searchEl.addEventListener('input', () => {
+          this.searchQuery = searchEl.value.trim();
+          this._renderLibraryList();
+        });
+      }
+
+      this._renderLibraryList();
+    }
+
+    _renderLibraryList() {
+      const listEl = document.getElementById('lib-list');
+      if (!listEl) return;
+      const q = DA.normSearch(this.searchQuery);
+      const items = Object.values(DA.CATALOG).filter(def => {
+        if (this.activeCategory !== 'all' && def.category !== this.activeCategory) return false;
+        if (!q) return true;
+        const hay = DA.normSearch(def.name + ' ' + (def.nameEn || '') + ' ' + def.type + ' ' + (def.tags || []).join(' ') + ' ' + (def.description || ''));
+        return hay.includes(q);
+      });
+
+      listEl.innerHTML = '';
+      if (!items.length) {
+        listEl.innerHTML = '<div class="empty-hint">Aramayla eşleşen malzeme bulunamadı.</div>';
+        return;
+      }
+
+      for (const def of items) {
+        const card = document.createElement('div');
+        card.className = 'lib-item';
+        card.draggable = true;
+        card.title = `${def.name} — Eklemek için tıklayın veya tuvale sürükleyin`;
+        const previewW = Math.max(40, def.width);
+        const previewH = Math.max(30, def.height);
+        const dummyComp = { id: 'prev', type: def.type, x: 0, y: 0, rotation: 0, props: DA.deepClone(def.defaultProps || {}) };
+        card.innerHTML = `
+          <div class="lib-thumb">
+            <svg viewBox="-6 -6 ${previewW + 12} ${previewH + 12}" preserveAspectRatio="xMidYMid meet">
+              ${def.svg(dummyComp, null)}
+            </svg>
+          </div>
+          <div class="lib-info">
+            <div class="lib-name">${DA.escapeHtml(def.name)}</div>
+            <div class="lib-sub">${DA.escapeHtml(def.nameEn || def.type)} • ${def.pins.length} pin</div>
+          </div>
+        `;
+        card.addEventListener('dragstart', (e) => {
+          e.dataTransfer.setData('text/da-component', def.type);
+          e.dataTransfer.effectAllowed = 'copy';
+        });
+        card.addEventListener('click', () => {
+          const rect = this.canvas.svg.getBoundingClientRect();
+          const center = this.canvas.clientToWorld(rect.left + rect.width / 2, rect.top + rect.height / 2);
+          const jitter = ((this.circuit.components.length % 5) - 2) * 20;
+          this.addComponent(def.type, DA.snap(center.x - def.width / 2 + jitter), DA.snap(center.y - def.height / 2 + jitter));
+        });
+        listEl.appendChild(card);
+      }
+    }
+
+    // ==================== ÜST ARAÇ ÇUBUĞU & ÖRNEKLER ====================
+    _buildToolbarUI() {
+      document.getElementById('btn-new')?.addEventListener('click', () => this.newProject());
+      document.getElementById('btn-undo')?.addEventListener('click', () => this.undo());
+      document.getElementById('btn-redo')?.addEventListener('click', () => this.redo());
+      document.getElementById('btn-rotate')?.addEventListener('click', () => this.rotateSelected());
+      document.getElementById('btn-duplicate')?.addEventListener('click', () => this.duplicateSelected());
+      document.getElementById('btn-delete')?.addEventListener('click', () => this.deleteSelected());
+      document.getElementById('btn-zoom-in')?.addEventListener('click', () => this.canvas.zoomBy(1.2));
+      document.getElementById('btn-zoom-out')?.addEventListener('click', () => this.canvas.zoomBy(1 / 1.2));
+      document.getElementById('btn-zoom-fit')?.addEventListener('click', () => this.canvas.fitToCircuit(this.circuit));
+
+      document.getElementById('btn-wire-style')?.addEventListener('click', (e) => {
+        this.canvas.wireStyle = this.canvas.wireStyle === 'orthogonal' ? 'curved' : 'orthogonal';
+        e.currentTarget.textContent = this.canvas.wireStyle === 'orthogonal' ? 'Köşeli' : 'Eğri';
+      });
+
+      document.getElementById('btn-sim-toggle')?.addEventListener('click', () => {
+        if (this.simulator.running) this.stopSimulation();
+        else this.startSimulation(true);
+      });
+
+      document.getElementById('btn-audio-toggle')?.addEventListener('click', (e) => {
+        this.simulator.audioEnabled = !this.simulator.audioEnabled;
+        e.currentTarget.classList.toggle('active', this.simulator.audioEnabled);
+        e.currentTarget.textContent = this.simulator.audioEnabled ? '🔊' : '🔇';
+      });
+
+      // 3D Masaüstü Görünümü
+      const c3d = document.getElementById('canvas-3d');
+      if (c3d && DA.Workbench3DView) {
+        this.view3d = new DA.Workbench3DView(c3d, this);
+      }
+      const toggle3D = (forceState) => {
+        const overlay = document.getElementById('view3d-overlay');
+        const btn = document.getElementById('btn-view-3d');
+        if (!overlay || !this.view3d) return;
+        const next = forceState !== undefined ? forceState : !this.view3d.active;
+        overlay.style.display = next ? 'block' : 'none';
+        btn?.classList.toggle('active', next);
+        this.view3d.setActive(next);
+        this.setStatus(next ? '3D Masaüstü Görünümü aktif — sürükleyerek döndürebilir, simülasyonu canlı izleyebilirsiniz.' : '2D Devre Tasarım tuvaline dönüldü.');
+      };
+      document.getElementById('btn-view-3d')?.addEventListener('click', () => toggle3D());
+      document.getElementById('btn-close-3d')?.addEventListener('click', () => toggle3D(false));
+      document.querySelectorAll('[data-cam3d]').forEach(b => {
+        b.addEventListener('click', () => this.view3d && this.view3d.setPreset(b.getAttribute('data-cam3d')));
+      });
+
+      document.getElementById('btn-code-toggle')?.addEventListener('click', (e) => {
+        this.codeDrawerOpen = !this.codeDrawerOpen;
+        e.currentTarget.classList.toggle('active', this.codeDrawerOpen);
+        document.getElementById('code-drawer')?.classList.toggle('collapsed', !this.codeDrawerOpen);
+        document.getElementById('code-resizer')?.classList.toggle('collapsed', !this.codeDrawerOpen);
+        if (this.view3d && this.view3d.active) this.view3d.render();
+      });
+
+      // Sağ kod panelini sürükleyerek genişlet/daralt
+      const resizer = document.getElementById('code-resizer');
+      const drawer = document.getElementById('code-drawer');
+      if (resizer && drawer) {
+        let dragging = false;
+        let startX = 0;
+        let startW = 415;
+        resizer.addEventListener('mousedown', (e) => {
+          dragging = true;
+          startX = e.clientX;
+          startW = drawer.getBoundingClientRect().width;
+          resizer.classList.add('dragging');
+          e.preventDefault();
+        });
+        window.addEventListener('mousemove', (e) => {
+          if (!dragging) return;
+          const nextW = DA.clamp(Math.round(startW + (startX - e.clientX)), 280, 680);
+          drawer.style.width = nextW + 'px';
+          if (this.view3d && this.view3d.active) this.view3d.render();
+        });
+        window.addEventListener('mouseup', () => {
+          if (!dragging) return;
+          dragging = false;
+          resizer.classList.remove('dragging');
+        });
+      }
+
+      document.getElementById('btn-export-json')?.addEventListener('click', () => DA.exportProjectJSON(this.getProjectSnapshot()));
+      document.getElementById('btn-export-svg')?.addEventListener('click', () => DA.exportCircuitSVG(this.canvas.svg, this.getProjectSnapshot()));
+      document.getElementById('btn-export-png')?.addEventListener('click', () => DA.exportCircuitPNG(this.canvas.svg, this.getProjectSnapshot()));
+
+      const importInput = document.getElementById('file-import-json');
+      document.getElementById('btn-import-json')?.addEventListener('click', () => importInput && importInput.click());
+      importInput?.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          try {
+            const proj = DA.deserializeProject(reader.result);
+            this.loadProjectData(proj, true);
+            this.setStatus(`"${proj.name}" JSON dosyası içe aktarıldı.`);
+          } catch (err) {
+            alert('JSON yükleme hatası: ' + err.message);
+          }
+        };
+        reader.readAsText(file);
+        importInput.value = '';
+      });
+
+      // Sağ panel sekmeleri
+      document.querySelectorAll('.right-tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this.activeRightTab = btn.getAttribute('data-tab');
+          document.querySelectorAll('.right-tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+          document.querySelectorAll('.right-tab-pane').forEach(p => {
+            p.classList.toggle('active', p.id === 'pane-' + this.activeRightTab);
+          });
+          this.renderRightPanel();
+        });
+      });
+    }
+
+    _buildWireColorPicker() {
+      const wrap = document.getElementById('wire-colors');
+      if (!wrap) return;
+      wrap.innerHTML = '';
+      for (const c of DA.WIRE_COLORS.slice(0, 6)) {
+        const b = document.createElement('button');
+        b.className = 'color-swatch' + (c.hex === this.canvas.wireColor ? ' active' : '');
+        b.style.background = c.hex;
+        b.title = 'Kablo rengi: ' + c.name;
+        b.addEventListener('click', () => {
+          this.canvas.wireColor = c.hex;
+          wrap.querySelectorAll('.color-swatch').forEach(x => x.classList.remove('active'));
+          b.classList.add('active');
+          if (this.canvas.selectedWireId) {
+            const w = this.circuit.wires.find(x => x.id === this.canvas.selectedWireId);
+            if (w) {
+              w.color = c.hex;
+              this.pushUndo('Kablo rengi değiştirildi');
+              this.canvas.render();
+              this.saveAuto();
+            }
+          }
+        });
+        wrap.appendChild(b);
+      }
+    }
+
+    _buildExamplesMenu() {
+      const sel = document.getElementById('example-select');
+      if (!sel) return;
+      const list = DA.EXAMPLES || [];
+      sel.innerHTML = `<option value="">— Hazır Örnek Seç (${list.length}) —</option>`;
+      for (const ex of list) {
+        const opt = document.createElement('option');
+        opt.value = ex.id;
+        opt.textContent = ex.name;
+        sel.appendChild(opt);
+      }
+      sel.addEventListener('change', () => {
+        if (!sel.value) return;
+        this.loadExample(sel.value);
+      });
+    }
+
+    _bindShortcuts() {
+      window.addEventListener('keydown', (e) => {
+        const tag = (e.target && e.target.tagName) || '';
+        const isTyping = tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT';
+
+        if (e.code === 'Space' && !isTyping) {
+          this.canvas.spaceDown = true;
+          this.canvas.svg.style.cursor = 'grab';
+        }
+        if (isTyping) return;
+
+        if (e.key === 'Escape') {
+          if (this.canvas.mode === 'wire') this.canvas.cancelWire();
+          else {
+            this.canvas.selectedCompIds.clear();
+            this.canvas.selectedWireId = null;
+            this.canvas.highlightedNetId = null;
+            this.onSelectionChange();
+            this.canvas.render();
+          }
+        } else if (e.key === 'r' || e.key === 'R') {
+          e.preventDefault();
+          this.rotateSelected();
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          this.deleteSelected();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          this.undo();
+        } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+          e.preventDefault();
+          this.redo();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
+          e.preventDefault();
+          this.copySelected();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
+          e.preventDefault();
+          this.pasteClipboard();
+        } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
+          e.preventDefault();
+          this.duplicateSelected();
+        }
+      });
+
+      window.addEventListener('keyup', (e) => {
+        if (e.code === 'Space') {
+          this.canvas.spaceDown = false;
+          if (this.canvas.mode !== 'pan') this.canvas.svg.style.cursor = 'default';
+        }
+      });
+    }
+
+    // ==================== DEVRE & PROJE İŞLEMLERİ ====================
+    getProjectSnapshot() {
+      return {
+        name: this.projectName,
+        exampleId: this.currentExampleId,
+        components: DA.deepClone(this.circuit.components),
+        wires: DA.deepClone(this.circuit.wires),
+        sketches: DA.deepClone(this.sketches)
+      };
+    }
+
+    pushUndo() {
+      this.undoStack.push(this.getProjectSnapshot());
+      if (this.undoStack.length > 50) this.undoStack.shift();
+      this.redoStack = [];
+    }
+
+    undo() {
+      if (this.undoStack.length <= 1) return;
+      const current = this.undoStack.pop();
+      this.redoStack.push(current);
+      const prev = this.undoStack[this.undoStack.length - 1];
+      this._applySnapshot(prev);
+      this.setStatus('Geri alındı.');
+    }
+
+    redo() {
+      if (!this.redoStack.length) return;
+      const next = this.redoStack.pop();
+      this.undoStack.push(next);
+      this._applySnapshot(next);
+      this.setStatus('Yinelendi.');
+    }
+
+    _applySnapshot(snap) {
+      this.stopSimulation();
+      this.projectName = snap.name;
+      this.currentExampleId = snap.exampleId;
+      this.circuit = { components: DA.deepClone(snap.components), wires: DA.deepClone(snap.wires) };
+      this.sketches = DA.deepClone(snap.sketches || {});
+      this.canvas.selectedCompIds.clear();
+      this.canvas.selectedWireId = null;
+      this.recomputeNetlist();
+      this.editor.syncWithCircuit();
+      this.renderAll();
+      this.saveAuto();
+    }
+
+    loadProjectData(proj, saveNow) {
+      this.stopSimulation();
+      this.projectName = proj.name || 'Devre';
+      this.currentExampleId = proj.exampleId || null;
+      this.circuit = {
+        components: DA.deepClone(proj.components || []),
+        wires: DA.deepClone(proj.wires || [])
+      };
+      this.sketches = DA.deepClone(proj.sketches || {});
+      this.canvas.selectedCompIds.clear();
+      this.canvas.selectedWireId = null;
+      this.canvas.highlightedNetId = null;
+      this.undoStack = [this.getProjectSnapshot()];
+      this.redoStack = [];
+      const titleEl = document.getElementById('project-title');
+      if (titleEl) titleEl.textContent = this.projectName;
+      this.recomputeNetlist();
+      this.editor.clearSerial();
+      this.editor.clearConsole();
+      this.editor.syncWithCircuit();
+      this.canvas.fitToCircuit(this.circuit);
+      if (this.view3d && this.view3d.active) this.view3d.fitToCircuit();
+      this.renderAll();
+      if (saveNow) this.saveAuto();
+    }
+
+    loadExample(exampleId) {
+      const ex = (DA.EXAMPLES || []).find(e => e.id === exampleId);
+      if (!ex) return;
+      const sel = document.getElementById('example-select');
+      if (sel) sel.value = ex.id;
+      this.loadProjectData({
+        name: ex.name,
+        exampleId: ex.id,
+        components: ex.components,
+        wires: ex.wires,
+        sketches: ex.sketches
+      }, true);
+      this.setStatus(`Örnek yüklendi: ${ex.name} — Simülasyonu başlatıp canlı test edebilirsiniz.`);
+    }
+
+    restoreExampleCode() {
+      if (!this.currentExampleId) {
+        const bid = this.editor.activeBoardId;
+        const b = this.circuit.components.find(c => c.id === bid);
+        if (b) {
+          this.sketches[bid] = { activeTab: 0, tabs: [{ name: 'sketch.ino', code: this.editor.getDefaultSketchForBoard(b.type) }] };
+          this.editor.syncWithCircuit();
+          this.saveAuto();
+          this.setStatus('Varsayılan başlangıç kodu geri yüklendi.');
+        }
+        return;
+      }
+      const ex = (DA.EXAMPLES || []).find(e => e.id === this.currentExampleId);
+      if (!ex) return;
+      this.sketches = DA.deepClone(ex.sketches);
+      this.editor.syncWithCircuit();
+      this.saveAuto();
+      this.setStatus('Örnek devre kodu geri yüklendi.');
+    }
+
+    newProject() {
+      this.stopSimulation();
+      this.loadProjectData({
+        name: 'Yeni Devre',
+        exampleId: null,
+        components: [{ id: DA.uid('bb'), type: 'breadboard_830', x: 240, y: 120, rotation: 0, props: {} }],
+        wires: [],
+        sketches: {}
+      }, true);
+      const sel = document.getElementById('example-select');
+      if (sel) sel.value = '';
+      this.setStatus('Yeni boş devre oluşturuldu (830 delikli breadboard hazır).');
+    }
+
+    addComponent(type, x, y) {
+      const def = DA.CATALOG[type];
+      if (!def) return null;
+      const comp = {
+        id: DA.uid(type.slice(0, 6)),
+        type,
+        x: DA.snap(x),
+        y: DA.snap(y),
+        rotation: 0,
+        props: DA.deepClone(def.defaultProps || {})
+      };
+      this.circuit.components.push(comp);
+      this.canvas.selectedCompIds.clear();
+      this.canvas.selectedCompIds.add(comp.id);
+      this.canvas.selectedWireId = null;
+      if (def.isBoard) {
+        this.editor.ensureSketchForBoard(comp.id, comp.type);
+        this.editor.activeBoardId = comp.id;
+        this.editor.syncWithCircuit();
+      }
+      this.recomputeNetlist();
+      this.pushUndo();
+      this.renderAll();
+      this.saveAuto();
+      this.setStatus(`${def.name} eklendi.`);
+      return comp;
+    }
+
+    addWire(from, to, points, color, style) {
+      const wire = {
+        id: DA.uid('w'),
+        from: { compId: from.compId, pinId: from.pinId },
+        to: { compId: to.compId, pinId: to.pinId },
+        points: DA.deepClone(points || []),
+        color: color || this.canvas.wireColor,
+        style: style || this.canvas.wireStyle
+      };
+      this.circuit.wires.push(wire);
+      this.canvas.selectedWireId = wire.id;
+      this.canvas.selectedCompIds.clear();
+      this.recomputeNetlist();
+      this.pushUndo();
+      this.renderAll();
+      this.saveAuto();
+      this.setStatus('Kablo bağlandı.');
+      return wire;
+    }
+
+    rotateSelected() {
+      if (!this.canvas.selectedCompIds.size) return;
+      for (const id of this.canvas.selectedCompIds) {
+        const c = this.circuit.components.find(x => x.id === id);
+        if (c) c.rotation = ((c.rotation || 0) + 90) % 360;
+      }
+      this.recomputeNetlist();
+      this.pushUndo();
+      this.renderAll();
+      this.saveAuto();
+      this.setStatus('Seçili parça 90° döndürüldü.');
+    }
+
+    copySelected() {
+      if (!this.canvas.selectedCompIds.size) return;
+      const comps = this.circuit.components.filter(c => this.canvas.selectedCompIds.has(c.id));
+      const ids = new Set(comps.map(c => c.id));
+      const wires = this.circuit.wires.filter(w => ids.has(w.from.compId) && ids.has(w.to.compId));
+      this.clipboard = { comps: DA.deepClone(comps), wires: DA.deepClone(wires) };
+      this.setStatus(`${comps.length} bileşen kopyalandı.`);
+    }
+
+    pasteClipboard() {
+      if (!this.clipboard || !this.clipboard.comps.length) return;
+      const idMap = new Map();
+      this.canvas.selectedCompIds.clear();
+      for (const orig of this.clipboard.comps) {
+        const copy = DA.deepClone(orig);
+        copy.id = DA.uid(orig.type.slice(0, 6));
+        copy.x += 30;
+        copy.y += 30;
+        idMap.set(orig.id, copy.id);
+        this.circuit.components.push(copy);
+        this.canvas.selectedCompIds.add(copy.id);
+      }
+      for (const ow of this.clipboard.wires) {
+        const w = DA.deepClone(ow);
+        w.id = DA.uid('w');
+        w.from.compId = idMap.get(ow.from.compId);
+        w.to.compId = idMap.get(ow.to.compId);
+        w.points = (w.points || []).map(p => ({ x: p.x + 30, y: p.y + 30 }));
+        this.circuit.wires.push(w);
+      }
+      this.recomputeNetlist();
+      this.editor.syncWithCircuit();
+      this.pushUndo();
+      this.renderAll();
+      this.saveAuto();
+      this.setStatus('Yapıştırıldı.');
+    }
+
+    duplicateSelected() {
+      this.copySelected();
+      this.pasteClipboard();
+    }
+
+    deleteSelected() {
+      let changed = false;
+      if (this.canvas.selectedWireId) {
+        this.circuit.wires = this.circuit.wires.filter(w => w.id !== this.canvas.selectedWireId);
+        this.canvas.selectedWireId = null;
+        changed = true;
+      }
+      if (this.canvas.selectedCompIds.size) {
+        const delSet = new Set(this.canvas.selectedCompIds);
+        this.circuit.components = this.circuit.components.filter(c => !delSet.has(c.id));
+        this.circuit.wires = this.circuit.wires.filter(w => !delSet.has(w.from.compId) && !delSet.has(w.to.compId));
+        for (const id of delSet) delete this.sketches[id];
+        this.canvas.selectedCompIds.clear();
+        changed = true;
+      }
+      if (changed) {
+        this.recomputeNetlist();
+        this.editor.syncWithCircuit();
+        this.pushUndo();
+        this.renderAll();
+        this.saveAuto();
+        this.setStatus('Seçili öğeler silindi.');
+      }
+    }
+
+    recomputeNetlist() {
+      this.simulator.step(this.circuit, 0);
+      this._updateWarnBadge();
+    }
+
+    saveAuto() {
+      DA.saveToLocalStorage(this.getProjectSnapshot());
+    }
+
+    saveAutoDebounced() {
+      clearTimeout(this._autoSaveTimer);
+      this._autoSaveTimer = setTimeout(() => this.saveAuto(), 350);
+    }
+
+    // ==================== SİMÜLASYON & KOD ÇALIŞTIRMA ====================
+    startSimulation(runCode) {
+      this.stopSimulation();
+      this.simulator.reset(this.circuit);
+      this.simulator.running = true;
+      this.codeRunning = false;
+      this.editor.clearConsole();
+
+      const boards = this.circuit.components.filter(c => DA.CATALOG[c.type] && DA.CATALOG[c.type].isBoard);
+      if (runCode && boards.length > 0) {
+        let anyStarted = false;
+        for (const b of boards) {
+          const sk = this.editor.ensureSketchForBoard(b.id, b.type);
+          const mainCode = sk.tabs[0] ? sk.tabs[0].code : '';
+          const extraTabs = sk.tabs.slice(1);
+          const vm = new DA.McuVM({
+            boardId: b.id,
+            boardType: b.type,
+            simulator: this.simulator,
+            getCircuit: () => this.circuit,
+            onSerial: (msg) => this.editor.appendSerial(msg),
+            onError: (err) => {
+              this.editor.logConsole('error', err.message, err.line);
+              this.setStatus('Kod hatası: ' + err.message);
+            },
+            onWarning: (msg) => this.editor.logConsole('warning', msg)
+          });
+          const ok = vm.start(mainCode, extraTabs);
+          if (ok) {
+            this.vms.set(b.id, vm);
+            anyStarted = true;
+          }
+        }
+        this.codeRunning = anyStarted;
+      }
+
+      this._updateSimButtons();
+      this._lastFrameTime = performance.now();
+      const loop = (now) => {
+        if (!this.simulator.running) return;
+        const dt = Math.min(50, Math.max(5, now - this._lastFrameTime));
+        this._lastFrameTime = now;
+
+        for (const vm of this.vms.values()) {
+          if (vm.running) vm.tick(dt);
+        }
+        this.simulator.step(this.circuit, dt);
+        this.canvas.render();
+        this._updateWarnBadge();
+
+        this._uiRefreshTick++;
+        if (this._uiRefreshTick % 6 === 0) {
+          if (this.activeRightTab === 'netlist' || this.activeRightTab === 'warnings') {
+            this.renderRightPanel();
+          } else if (this.activeRightTab === 'controls') {
+            this._updatePinLiveBadges();
+          }
+        }
+        this._rafId = requestAnimationFrame(loop);
+      };
+      this._rafId = requestAnimationFrame(loop);
+
+      // Simülasyon başlarken etki panelini veya güncel bilgileri göster
+      this.renderRightPanel();
+      this.setStatus(this.codeRunning ? 'Simülasyon ve mikrodenetleyici kodu çalışıyor...' : 'Devre simülasyonu çalışıyor (manuel mod).');
+    }
+
+    stopSimulation() {
+      if (this._rafId) {
+        cancelAnimationFrame(this._rafId);
+        this._rafId = null;
+      }
+      for (const vm of this.vms.values()) vm.stop();
+      this.vms.clear();
+      this.codeRunning = false;
+      this.simulator.running = false;
+      this.simulator._stopAudio();
+      this.simulator.step(this.circuit, 0);
+      this._updateSimButtons();
+      this.renderAll();
+      this.setStatus('Simülasyon durduruldu.');
+    }
+
+    sendSerialInput(boardId, text) {
+      const vm = this.vms.get(boardId) || this.vms.values().next().value;
+      if (vm && vm.running) vm.pushSerialInput(text);
+    }
+
+    _updateSimButtons() {
+      const btn = document.getElementById('btn-sim-toggle');
+      if (btn) {
+        btn.textContent = this.simulator.running ? '⏹ Durdur' : '▶ Başlat';
+        btn.classList.toggle('running', this.simulator.running);
+      }
+      this.editor.setRunningUI(this.simulator.running);
+    }
+
+    onSelectionChange() {
+      this.renderRightPanel();
+    }
+
+    onLiveControlChanged() {
+      this.simulator.step(this.circuit, 0);
+      this.canvas.render();
+      this._updateWarnBadge();
+    }
+
+    renderAll() {
+      this.canvas.render();
+      this.renderRightPanel();
+      this._updateWarnBadge();
+    }
+
+    _updateWarnBadge() {
+      const warns = this.simulator.state.warnings || [];
+      const errCount = warns.filter(w => w.severity === 'error').length;
+      const badge = document.getElementById('warn-badge');
+      if (badge) {
+        badge.textContent = warns.length ? String(warns.length) : '';
+        badge.className = 'tab-badge' + (errCount > 0 ? ' err' : (warns.length > 0 ? ' warn' : ''));
+      }
+    }
+
+    // ==================== SAĞ PANEL (ÖZELLİKLER, ETKİ, AĞ/SD, NETLİST, UYARILAR) ====================
+    renderRightPanel() {
+      if (this.activeRightTab === 'inspector') this._renderInspector();
+      else if (this.activeRightTab === 'controls') this._renderLiveControls();
+      else if (this.activeRightTab === 'vlab') this._renderVirtualLab();
+      else if (this.activeRightTab === 'netlist') this._renderNetlist();
+      else if (this.activeRightTab === 'warnings') this._renderWarnings();
+    }
+
+    _renderInspector() {
+      const pane = document.getElementById('pane-inspector');
+      if (!pane) return;
+
+      if (this.canvas.selectedWireId) {
+        const w = this.circuit.wires.find(x => x.id === this.canvas.selectedWireId);
+        if (!w) { pane.innerHTML = '<div class="empty-hint">Bir bileşen veya kablo seçin.</div>'; return; }
+        pane.innerHTML = `
+          <div class="insp-title">Bağlantı Kablosu</div>
+          <div class="insp-desc">Uçlar: <code>${DA.escapeHtml(w.from.pinId)}</code> ↔ <code>${DA.escapeHtml(w.to.pinId)}</code></div>
+          <div class="insp-section">
+            <label class="insp-label">Kablo Rengi</label>
+            <div class="swatch-grid" id="wire-insp-colors"></div>
+          </div>
+          <div class="insp-section">
+            <label class="insp-label">Çizim Stili</label>
+            <select id="wire-insp-style" class="da-input">
+              <option value="orthogonal" ${w.style !== 'curved' ? 'selected' : ''}>Köşeli (Yatay/Dikey)</option>
+              <option value="curved" ${w.style === 'curved' ? 'selected' : ''}>Eğri (Kavisli)</option>
+            </select>
+          </div>
+          <button id="wire-insp-del" class="btn-danger full">Kabloyu Sil (Del)</button>
+        `;
+        const grid = pane.querySelector('#wire-insp-colors');
+        for (const c of DA.WIRE_COLORS) {
+          const b = document.createElement('button');
+          b.className = 'color-swatch' + (w.color === c.hex ? ' active' : '');
+          b.style.background = c.hex;
+          b.title = c.name;
+          b.addEventListener('click', () => {
+            w.color = c.hex;
+            this.pushUndo();
+            this.canvas.render();
+            this._renderInspector();
+            this.saveAuto();
+          });
+          grid.appendChild(b);
+        }
+        pane.querySelector('#wire-insp-style').addEventListener('change', (e) => {
+          w.style = e.target.value;
+          this.pushUndo();
+          this.canvas.render();
+          this.saveAuto();
+        });
+        pane.querySelector('#wire-insp-del').addEventListener('click', () => this.deleteSelected());
+        return;
+      }
+
+      if (this.canvas.selectedCompIds.size === 0) {
+        pane.innerHTML = `<div class="empty-hint">Özelliklerini ve pin tablosunu görmek için tuvalden bir parça seçin.<br><br><b>İpucu:</b> Kablo çekmek için herhangi bir pine veya breadboard deliğine tıklayın.</div>`;
+        return;
+      }
+
+      if (this.canvas.selectedCompIds.size > 1) {
+        pane.innerHTML = `<div class="insp-title">${this.canvas.selectedCompIds.size} Parça Seçili</div>
+          <div class="insp-desc">Toplu taşıma, döndürme (R), çoğaltma (Ctrl+D) veya silme (Del) yapabilirsiniz.</div>`;
+        return;
+      }
+
+      const cid = Array.from(this.canvas.selectedCompIds)[0];
+      const comp = this.circuit.components.find(c => c.id === cid);
+      const def = comp && DA.CATALOG[comp.type];
+      if (!comp || !def) return;
+
+      const nl = this.simulator.state.netlist;
+      const netV = this.simulator.state.netVoltages || {};
+
+      let html = `
+        <div class="insp-title">${DA.escapeHtml(def.name)}</div>
+        <div class="insp-sub">${DA.escapeHtml(def.nameEn || def.type)} • Döndürme: ${comp.rotation || 0}°</div>
+        <div class="insp-desc">${DA.escapeHtml(def.description)}</div>
+      `;
+
+      // Direnç renk kodu göstergesi
+      if (def.simKind === 'resistor') {
+        const ohms = (comp.props && comp.props.ohms) || 220;
+        const bands = DA.getResistorBands(ohms);
+        html += `<div class="insp-section">
+          <div class="insp-label">4 Bant Renk Kodu (${DA.formatOhms(ohms)})</div>
+          <div class="resistor-bands">
+            ${bands.colors.map((c, i) => `<span class="band-chip" style="border-left:8px solid ${c}">${bands.names[i]}</span>`).join('')}
+          </div>
+        </div>`;
+      }
+
+      // Özellik düzenleyiciler
+      if (def.propSchema && def.propSchema.length > 0) {
+        html += `<div class="insp-section"><div class="insp-label">Parça Ayarları</div>`;
+        for (const field of def.propSchema) {
+          const val = comp.props && comp.props[field.key] != null ? comp.props[field.key] : def.defaultProps[field.key];
+          if (field.type === 'boolean') {
+            html += `<label class="prop-row check"><input type="checkbox" data-prop="${field.key}" ${val ? 'checked' : ''}/> <span>${DA.escapeHtml(field.label)}</span></label>`;
+          } else if (field.type === 'select') {
+            html += `<div class="prop-row"><label>${DA.escapeHtml(field.label)}</label><select class="da-input" data-prop="${field.key}">
+              ${field.options.map(o => `<option value="${DA.escapeHtml(o.value)}" ${String(val) === String(o.value) ? 'selected' : ''}>${DA.escapeHtml(o.label)}</option>`).join('')}
+            </select></div>`;
+          } else if (field.type === 'range') {
+            html += `<div class="prop-row"><label>${DA.escapeHtml(field.label)}: <b id="lbl-${field.key}">${val}</b></label>
+              <input type="range" data-prop="${field.key}" min="${field.min}" max="${field.max}" step="${field.step || 1}" value="${val}"/></div>`;
+          } else if (field.type === 'number') {
+            html += `<div class="prop-row"><label>${DA.escapeHtml(field.label)}</label>
+              <input type="number" class="da-input" data-prop="${field.key}" min="${field.min || 0}" max="${field.max || 1e7}" value="${val}"/></div>`;
+          } else {
+            html += `<div class="prop-row"><label>${DA.escapeHtml(field.label)}</label>
+              <input type="text" class="da-input" data-prop="${field.key}" value="${DA.escapeHtml(val)}"/></div>`;
+          }
+        }
+        html += `</div>`;
+      }
+
+      // Pin tablosu (breadboard değilse)
+      if (!def.isBreadboard) {
+        html += `<div class="insp-section"><div class="insp-label">Pin Tablosu (${def.pins.length} pin)</div>
+          <table class="pin-table"><thead><tr><th>Pin</th><th>İşlev</th><th>Gerilim</th></tr></thead><tbody>`;
+        for (const p of def.pins) {
+          const nid = nl && nl.pinToNet.get(DA.pinKey(comp.id, p.id));
+          const v = nid && netV[nid] != null ? DA.formatVolts(netV[nid]) : '—';
+          html += `<tr><td><code>${DA.escapeHtml(p.id)}</code></td><td>${DA.escapeHtml(p.name)}</td><td>${v}</td></tr>`;
+        }
+        html += `</tbody></table></div>`;
+      }
+
+      pane.innerHTML = html;
+
+      // Özellik değişim dinleyicileri
+      pane.querySelectorAll('[data-prop]').forEach(inp => {
+        const key = inp.getAttribute('data-prop');
+        const evt = inp.type === 'range' ? 'input' : 'change';
+        inp.addEventListener(evt, () => {
+          let val;
+          if (inp.type === 'checkbox') val = inp.checked;
+          else if (inp.type === 'number' || inp.type === 'range') val = Number(inp.value);
+          else val = inp.value;
+          comp.props[key] = val;
+          const lbl = pane.querySelector('#lbl-' + key);
+          if (lbl) lbl.textContent = val;
+          this.recomputeNetlist();
+          this.canvas.render();
+          if (def.simKind === 'resistor') this._renderInspector();
+          this.saveAutoDebounced();
+        });
+      });
+    }
+
+    _renderLiveControls() {
+      const pane = document.getElementById('pane-controls');
+      if (!pane) return;
+      pane.innerHTML = '';
+
+      // 1. Etkileşimli Sensörler / Butonlar / Potansiyometreler
+      const interactive = this.circuit.components.filter(c => {
+        const d = DA.CATALOG[c.type];
+        return d && d.simControls && d.simControls.length > 0;
+      });
+
+      const sec1 = document.createElement('div');
+      sec1.className = 'insp-section';
+      sec1.innerHTML = `<div class="insp-label">Canlı Sensör & Giriş Kontrolleri</div>`;
+      if (!interactive.length) {
+        sec1.innerHTML += `<div class="empty-hint">Devrede buton, potansiyometre veya sensör yok.</div>`;
+      } else {
+        for (const c of interactive) {
+          const def = DA.CATALOG[c.type];
+          const card = document.createElement('div');
+          card.className = 'ctrl-card';
+          card.innerHTML = `<div class="ctrl-title">${DA.escapeHtml(def.name)}</div>`;
+          for (const ctrl of def.simControls) {
+            const val = c.props && c.props[ctrl.key] != null ? c.props[ctrl.key] : def.defaultProps[ctrl.key];
+            if (ctrl.type === 'button') {
+              const row = document.createElement('div');
+              row.className = 'ctrl-btn-row';
+              const holdBtn = document.createElement('button');
+              holdBtn.className = 'btn-primary small';
+              holdBtn.textContent = 'Basılı Tut';
+              holdBtn.addEventListener('mousedown', () => { c.props[ctrl.key] = true; this.onLiveControlChanged(); });
+              holdBtn.addEventListener('mouseup', () => { c.props[ctrl.key] = false; this.onLiveControlChanged(); });
+              holdBtn.addEventListener('mouseleave', () => { if (c.props[ctrl.key]) { c.props[ctrl.key] = false; this.onLiveControlChanged(); } });
+
+              const togBtn = document.createElement('button');
+              togBtn.className = 'btn-secondary small' + (val ? ' active' : '');
+              togBtn.textContent = val ? 'Basılı (Bırak)' : 'Kilitle (Bas)';
+              togBtn.addEventListener('click', () => {
+                c.props[ctrl.key] = !c.props[ctrl.key];
+                togBtn.textContent = c.props[ctrl.key] ? 'Basılı (Bırak)' : 'Kilitle (Bas)';
+                togBtn.classList.toggle('active', c.props[ctrl.key]);
+                this.onLiveControlChanged();
+              });
+              row.appendChild(holdBtn);
+              row.appendChild(togBtn);
+              card.appendChild(row);
+            } else if (ctrl.type === 'toggle') {
+              const btn = document.createElement('button');
+              btn.className = 'btn-secondary small full' + (val ? ' active' : '');
+              btn.textContent = `${ctrl.label}: ${val ? 'AÇIK' : 'KAPALI'}`;
+              btn.addEventListener('click', () => {
+                c.props[ctrl.key] = !c.props[ctrl.key];
+                btn.textContent = `${ctrl.label}: ${c.props[ctrl.key] ? 'AÇIK' : 'KAPALI'}`;
+                btn.classList.toggle('active', c.props[ctrl.key]);
+                this.onLiveControlChanged();
+              });
+              card.appendChild(btn);
+            } else if (ctrl.type === 'keypad') {
+              const grid = document.createElement('div');
+              grid.className = 'keypad-grid';
+              const keys = ['1', '2', '3', 'A', '4', '5', '6', 'B', '7', '8', '9', 'C', '*', '0', '#', 'D'];
+              for (const k of keys) {
+                const kb = document.createElement('button');
+                kb.className = 'keypad-btn' + ('ABCD*#'.includes(k) ? ' fn' : '');
+                kb.textContent = k;
+                kb.addEventListener('click', () => {
+                  c.props.queuedKey = k;
+                  c.props.lastKey = k;
+                  this.setStatus(`Tuş Takımı: '${k}' tuşuna basıldı.`);
+                  this.onLiveControlChanged();
+                });
+                grid.appendChild(kb);
+              }
+              card.appendChild(grid);
+            } else if (ctrl.type === 'encoder') {
+              const row = document.createElement('div');
+              row.className = 'ctrl-btn-row';
+              const stepLbl = document.createElement('span');
+              stepLbl.style.cssText = 'font-family:var(--mono);font-size:11px;align-self:center;min-width:44px;text-align:center;';
+              stepLbl.textContent = 'Adım: ' + (c.props.step || 0);
+              const pulseEnc = (dir) => {
+                c.props.step = (c.props.step || 0) + dir;
+                c.props.dtHigh = dir > 0;
+                c.props.clkHigh = !c.props.clkHigh;
+                stepLbl.textContent = 'Adım: ' + c.props.step;
+                this.onLiveControlChanged();
+              };
+              const bL = document.createElement('button'); bL.className = 'btn-secondary small'; bL.textContent = '↶ Sol';
+              bL.addEventListener('click', () => pulseEnc(-1));
+              const bR = document.createElement('button'); bR.className = 'btn-secondary small'; bR.textContent = 'Sağ ↷';
+              bR.addEventListener('click', () => pulseEnc(1));
+              const bSw = document.createElement('button'); bSw.className = 'btn-primary small'; bSw.textContent = 'Bas';
+              bSw.addEventListener('mousedown', () => { c.props.swPressed = true; this.onLiveControlChanged(); });
+              bSw.addEventListener('mouseup', () => { c.props.swPressed = false; this.onLiveControlChanged(); });
+              row.appendChild(bL); row.appendChild(stepLbl); row.appendChild(bR); row.appendChild(bSw);
+              card.appendChild(row);
+            } else if (ctrl.type === 'select') {
+              const sel = document.createElement('select');
+              sel.className = 'da-input';
+              sel.innerHTML = ctrl.options.map(o => `<option value="${o.value}" ${val === o.value ? 'selected' : ''}>${o.label}</option>`).join('');
+              sel.addEventListener('change', () => { c.props[ctrl.key] = sel.value; this.onLiveControlChanged(); });
+              card.appendChild(sel);
+            } else {
+              const row = document.createElement('div');
+              row.className = 'prop-row';
+              const lbl = document.createElement('label');
+              lbl.innerHTML = `${DA.escapeHtml(ctrl.label)}: <b>${val}${ctrl.unit || ''}</b>`;
+              const rng = document.createElement('input');
+              rng.type = 'range';
+              rng.min = ctrl.min; rng.max = ctrl.max; rng.step = ctrl.step || 1; rng.value = val;
+              rng.addEventListener('input', () => {
+                c.props[ctrl.key] = Number(rng.value);
+                lbl.innerHTML = `${DA.escapeHtml(ctrl.label)}: <b>${rng.value}${ctrl.unit || ''}</b>`;
+                this.onLiveControlChanged();
+              });
+              row.appendChild(lbl);
+              row.appendChild(rng);
+              card.appendChild(row);
+            }
+          }
+          sec1.appendChild(card);
+        }
+      }
+      pane.appendChild(sec1);
+
+      // 2. Kart Pin Durumları ve Manuel Kontrol (kod çalışırken kilitli)
+      const boards = this.circuit.components.filter(c => DA.CATALOG[c.type] && DA.CATALOG[c.type].isBoard);
+      for (const b of boards) {
+        const def = DA.CATALOG[b.type];
+        const bs = this.simulator.state.boards[b.id];
+        const sec = document.createElement('div');
+        sec.className = 'insp-section';
+        sec.innerHTML = `
+          <div class="insp-label">${DA.escapeHtml(def.name)} Pin Durumları</div>
+          ${this.codeRunning ? '<div class="info-banner">Kod çalışırken pinler otomatik sürülür (manuel kontrol devre dışı).</div>' : '<div class="info-banner">Manuel test için pin seviyesine tıklayın (HIGH / LOW / INPUT).</div>'}
+          <div class="pin-live-grid" data-board-id="${b.id}"></div>
+        `;
+        const grid = sec.querySelector('.pin-live-grid');
+        for (const p of def.pins) {
+          if (p.role !== 'io') continue;
+          const ps = (bs && bs.pinStates && bs.pinStates[p.id]) || { mode: 'INPUT', value: 0, pwm: 0 };
+          const chip = document.createElement('button');
+          chip.className = 'pin-chip ' + this._pinChipClass(ps);
+          chip.setAttribute('data-pin-id', p.id);
+          chip.disabled = this.codeRunning;
+          chip.innerHTML = `<span>${p.id}</span><small>${this._pinChipLabel(ps)}</small>`;
+          chip.addEventListener('click', () => {
+            if (this.codeRunning) return;
+            if (ps.mode === 'INPUT') this.simulator.setManualPin(this.circuit, b.id, p.id, 'OUTPUT', 1);
+            else if (ps.mode === 'OUTPUT' && ps.value === 1) this.simulator.setManualPin(this.circuit, b.id, p.id, 'OUTPUT', 0);
+            else this.simulator.setManualPin(this.circuit, b.id, p.id, 'INPUT', 0);
+            this.onLiveControlChanged();
+            this._renderLiveControls();
+          });
+          grid.appendChild(chip);
+        }
+        pane.appendChild(sec);
+      }
+    }
+
+    _pinChipClass(ps) {
+      if (ps.mode === 'OUTPUT' && ps.pwm > 0) return 'pwm';
+      if (ps.mode === 'OUTPUT' && ps.value > 0) return 'high';
+      if (ps.mode === 'OUTPUT') return 'low';
+      if (ps.mode === 'INPUT_PULLUP') return 'pullup';
+      return 'in';
+    }
+
+    _pinChipLabel(ps) {
+      if (ps.mode === 'OUTPUT' && ps.toneFreq > 0) return ps.toneFreq + 'Hz';
+      if (ps.mode === 'OUTPUT' && ps.pwm > 0) return 'PWM ' + ps.pwm;
+      if (ps.mode === 'OUTPUT') return ps.value ? 'HIGH' : 'LOW';
+      if (ps.mode === 'INPUT_PULLUP') return 'IN_PU';
+      return 'IN';
+    }
+
+    _updatePinLiveBadges() {
+      const grids = document.querySelectorAll('.pin-live-grid');
+      grids.forEach(grid => {
+        const bid = grid.getAttribute('data-board-id');
+        const bs = this.simulator.state.boards[bid];
+        if (!bs) return;
+        grid.querySelectorAll('.pin-chip').forEach(chip => {
+          const pid = chip.getAttribute('data-pin-id');
+          const ps = bs.pinStates[pid];
+          if (!ps) return;
+          chip.className = 'pin-chip ' + this._pinChipClass(ps);
+          const sm = chip.querySelector('small');
+          if (sm) sm.textContent = this._pinChipLabel(ps);
+        });
+      });
+    }
+
+    _renderNetlist() {
+      const pane = document.getElementById('pane-netlist');
+      if (!pane) return;
+      const nl = this.simulator.state.netlist;
+      const netV = this.simulator.state.netVoltages || {};
+      if (!nl || !nl.nets.length) {
+        pane.innerHTML = '<div class="empty-hint">Henüz elektriksel bağlantı (net) oluşmadı.</div>';
+        return;
+      }
+      pane.innerHTML = '';
+      for (const net of nl.nets) {
+        const item = document.createElement('div');
+        item.className = 'net-item' + (this.canvas.highlightedNetId === net.id ? ' active' : '');
+        const vStr = netV[net.id] != null ? DA.formatVolts(netV[net.id]) : '—';
+        const memList = net.members.map(m => `${m.compName.split(' ')[0]}.${m.pinId}`).join(', ');
+        item.innerHTML = `
+          <div class="net-head"><strong>${DA.escapeHtml(net.name)}</strong><span class="net-v">${vStr}</span></div>
+          <div class="net-members">${DA.escapeHtml(memList || (net.wires.length + ' kablo'))}</div>
+        `;
+        item.addEventListener('click', () => {
+          this.canvas.highlightedNetId = (this.canvas.highlightedNetId === net.id) ? null : net.id;
+          this.canvas.render();
+          this._renderNetlist();
+        });
+        pane.appendChild(item);
+      }
+    }
+
+    _renderWarnings() {
+      const pane = document.getElementById('pane-warnings');
+      if (!pane) return;
+      const warns = this.simulator.state.warnings || [];
+      if (!warns.length) {
+        pane.innerHTML = '<div class="ok-banner">Elektriksel kural ihlali veya kısa devre tespit edilmedi.</div>';
+        return;
+      }
+      pane.innerHTML = '';
+      for (const w of warns) {
+        const card = document.createElement('div');
+        card.className = 'warn-card ' + w.severity;
+        const icon = w.severity === 'error' ? '⛔' : (w.severity === 'warning' ? '⚠️' : 'ℹ️');
+        card.innerHTML = `<div class="warn-code">${icon} ${DA.escapeHtml(w.code)}</div><div class="warn-msg">${DA.escapeHtml(w.message)}</div>`;
+        card.addEventListener('click', () => {
+          if (w.netId) this.canvas.highlightedNetId = w.netId;
+          if (w.compIds && w.compIds.length) {
+            this.canvas.selectedCompIds = new Set(w.compIds);
+          }
+          this.canvas.render();
+        });
+        pane.appendChild(card);
+      }
+    }
+
+    _renderVirtualLab() {
+      const pane = document.getElementById('pane-vlab');
+      if (!pane) return;
+      const net = DA.virtualNet;
+      const ble = DA.virtualBLE;
+      const fs = DA.virtualFS;
+
+      const wifi = net ? net.wifi : {};
+      const srvActive = net && net.servers.length > 0;
+      const resp = net ? net.lastBrowserResponse : null;
+
+      let wifiBadge = '<span class="vlab-badge off">Wi-Fi Kapalı</span>';
+      if (wifi.connected || wifi.apSsid) {
+        const parts = [];
+        if (wifi.connected) parts.push(`STA: ${DA.escapeHtml(wifi.ssid)} (${wifi.localIP})`);
+        if (wifi.apSsid) parts.push(`AP: ${DA.escapeHtml(wifi.apSsid)} (${wifi.apIP})`);
+        wifiBadge = `<span class="vlab-badge on">${parts.join(' • ')}</span>`;
+      }
+
+      const mount = this._vlabMount || 'sd';
+      const filesHtml = (() => {
+        if (!fs) return '';
+        if (mount === 'nvs') {
+          const nsKeys = Object.keys(fs.nvs || {});
+          if (!nsKeys.length) return '<div class="vlab-empty">Henüz Preferences (NVS) kaydı yok.</div>';
+          return nsKeys.map(ns => {
+            const entries = Object.entries(fs.nvs[ns] || {}).map(([k, v]) => `<div><code>${DA.escapeHtml(k)}</code> = <strong>${DA.escapeHtml(String(v))}</strong></div>`).join('');
+            return `<div class="vlab-file-item"><div class="vlab-file-head">📦 [${DA.escapeHtml(ns)}]</div><div class="vlab-file-body">${entries || '(boş)'}</div></div>`;
+          }).join('');
+        }
+        const files = fs.list(mount);
+        if (!files.length) return `<div class="vlab-empty">${mount.toUpperCase()} alanında dosya yok.</div>`;
+        return files.map(f => `
+          <div class="vlab-file-item">
+            <div class="vlab-file-head">
+              <span>📄 ${DA.escapeHtml(f.path)}</span>
+              <span class="vlab-size">${f.size} B</span>
+            </div>
+            <pre class="vlab-file-body">${DA.escapeHtml(f.content.slice(0, 600))}${f.content.length > 600 ? '\n...' : ''}</pre>
+          </div>
+        `).join('');
+      })();
+
+      const bleHtml = (() => {
+        if (!ble || !ble.initialized) {
+          return '<div class="vlab-empty">Aktif BLE cihazı yok. Kod içinde <code>BLEDevice::init(...)</code> ile başlatabilirsiniz.</div>';
+        }
+        const svcs = ble.services.map(s => {
+          const chars = s.characteristics.map(c => `
+            <div class="vlab-ble-char">
+              <div class="vlab-ble-row"><code>${DA.escapeHtml(c.uuid)}</code> <span class="vlab-size">değer: <strong>${DA.escapeHtml(c._value || '(boş)')}</strong></span></div>
+              <div class="vlab-ble-write">
+                <input class="da-input vlab-ble-in" data-uuid="${DA.escapeHtml(c.uuid)}" placeholder="Değer yaz..." value="${DA.escapeHtml(c._value || '')}" />
+                <button class="tb-btn vlab-ble-send" data-uuid="${DA.escapeHtml(c.uuid)}">Yaz</button>
+              </div>
+            </div>
+          `).join('');
+          return `<div class="vlab-file-item"><div class="vlab-file-head">Servis: ${DA.escapeHtml(s.uuid)}</div>${chars}</div>`;
+        }).join('');
+        const logs = (ble.log || []).slice(0, 4).map(l => `<div class="vlab-log-line">${DA.escapeHtml(l.time)} ${DA.escapeHtml(l.msg)}</div>`).join('');
+        return `
+          <div class="vlab-ble-head">
+            <strong>${DA.escapeHtml(ble.deviceName)}</strong>
+            <span class="vlab-badge ${ble.advertising ? 'on' : 'off'}">${ble.advertising ? 'Yayın Açık' : 'Hazır'}</span>
+          </div>
+          ${svcs || '<div class="vlab-empty">Servis tanımlanmadı.</div>'}
+          ${logs ? `<div class="vlab-log">${logs}</div>` : ''}
+        `;
+      })();
+
+      // Güvenli HTML önizleme (script etiketlerini temizle, link/butonları yakala)
+      const safePreviewHtml = resp
+        ? (resp.mime && resp.mime.includes('html')
+          ? String(resp.body || '').replace(/<script[\s\S]*?<\/script>/gi, '')
+          : `<pre style="margin:0;white-space:pre-wrap;font-size:11px;">${DA.escapeHtml(resp.body || '')}</pre>`)
+        : `<div class="vlab-empty">${srvActive ? 'ESP Web Sunucusu çalışıyor! Yukarıdan <strong>Git</strong> düğmesine tıklayarak sayfayı açın.' : 'Çalışan ESP WebServer yok. Örnek 20\'yi açıp simülasyonu başlatın veya <code>http://api.local/weather</code> deneyin.'}</div>`;
+
+      pane.innerHTML = `
+        <div class="vlab-card">
+          <div class="vlab-title">🌐 Dahili Mini Tarayıcı &amp; Wi-Fi</div>
+          <div style="margin-bottom:6px;">${wifiBadge}</div>
+          <div class="vlab-urlbar">
+            <input id="vlab-url-input" class="da-input" type="text" value="${DA.escapeHtml(this._vlabUrl)}" placeholder="http://192.168.4.1/" />
+            <button id="vlab-go-btn" class="btn-primary small">Git</button>
+          </div>
+          ${resp ? `<div class="vlab-http-meta">HTTP ${resp.code} • ${DA.escapeHtml(resp.path || resp.url)}</div>` : ''}
+          <div id="vlab-browser-view" class="vlab-browser-view">${safePreviewHtml}</div>
+        </div>
+
+        <div class="vlab-card">
+          <div class="vlab-title">📶 Sanal BLE Tarayıcı (GATT)</div>
+          ${bleHtml}
+        </div>
+
+        <div class="vlab-card">
+          <div class="vlab-title">
+            <span>💾 Sanal Dosya Sistemi &amp; NVS</span>
+            <button id="vlab-fs-reset" class="tb-btn" style="padding:1px 6px;font-size:10px;">Sıfırla</button>
+          </div>
+          <div class="vlab-mount-bar">
+            <button class="tb-btn vlab-mount-btn ${mount === 'sd' ? 'active' : ''}" data-mount="sd">SD</button>
+            <button class="tb-btn vlab-mount-btn ${mount === 'spiffs' ? 'active' : ''}" data-mount="spiffs">SPIFFS</button>
+            <button class="tb-btn vlab-mount-btn ${mount === 'littlefs' ? 'active' : ''}" data-mount="littlefs">LittleFS</button>
+            <button class="tb-btn vlab-mount-btn ${mount === 'nvs' ? 'active' : ''}" data-mount="nvs">NVS</button>
+          </div>
+          ${filesHtml}
+        </div>
+      `;
+
+      const navigateTo = (url) => {
+        this._vlabUrl = url;
+        if (DA.virtualNet) {
+          DA.virtualNet.dispatchHttpRequest(url, 'GET', '');
+          this.simulator.step(this.circuit, 0);
+          this.canvas.render();
+          if (this.view3d && this.view3d.active) this.view3d.render();
+        }
+        this._renderVirtualLab();
+      };
+
+      const urlIn = pane.querySelector('#vlab-url-input');
+      pane.querySelector('#vlab-go-btn')?.addEventListener('click', () => navigateTo(urlIn.value.trim() || 'http://192.168.4.1/'));
+      urlIn?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') navigateTo(urlIn.value.trim() || 'http://192.168.4.1/');
+      });
+
+      // Mini tarayıcı içindeki <a href="..."> ve data-href tıklamalarını ESP WebServer'a yönlendir
+      const view = pane.querySelector('#vlab-browser-view');
+      view?.addEventListener('click', (e) => {
+        const link = e.target.closest('a[href], button[data-href]');
+        if (!link) return;
+        e.preventDefault();
+        const href = link.getAttribute('href') || link.getAttribute('data-href');
+        if (href) {
+          const base = this._vlabUrl.match(/^https?:\/\/[^/]+/i)?.[0] || 'http://192.168.4.1';
+          const full = href.startsWith('http') ? href : (base + (href.startsWith('/') ? href : '/' + href));
+          navigateTo(full);
+        }
+      });
+
+      // BLE Yaz butonları
+      pane.querySelectorAll('.vlab-ble-send').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const uuid = btn.getAttribute('data-uuid');
+          const inp = pane.querySelector(`.vlab-ble-in[data-uuid="${CSS.escape(uuid)}"]`);
+          if (inp && DA.virtualBLE) {
+            DA.virtualBLE.clientWrite(uuid, inp.value);
+            this.simulator.step(this.circuit, 0);
+            this.canvas.render();
+          }
+        });
+      });
+
+      // Dosya sistemi mount sekmeleri
+      pane.querySelectorAll('.vlab-mount-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          this._vlabMount = btn.getAttribute('data-mount');
+          this._renderVirtualLab();
+        });
+      });
+      pane.querySelector('#vlab-fs-reset')?.addEventListener('click', () => {
+        if (DA.virtualFS) DA.virtualFS.resetAll();
+        this._renderVirtualLab();
+      });
+    }
+  }
+
+  DA.DevreAtolyesiApp = DevreAtolyesiApp;
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    window.addEventListener('DOMContentLoaded', () => {
+      window.app = new DevreAtolyesiApp();
+      window.app.init();
+    });
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

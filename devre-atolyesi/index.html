@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Devre Atölyesi — Elektronik &amp; Mikrodenetleyici Simülatörü</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%2338bdf8' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%2322c55e'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- ÜST ARAÇ ÇUBUĞU -->
+    <header class="topbar">
+      <div class="brand" title="Devre Atölyesi — Tamamen Çevrimdışı Elektronik ve Arduino/ESP Simülatörü">
+        <span class="brand-dot"></span>
+        <span>Devre Atölyesi</span>
+      </div>
+
+      <select id="example-select" class="tb-select" title="Hazır çalışan devre örnekleri"></select>
+
+      <div class="tb-sep"></div>
+
+      <div class="tb-group">
+        <button id="btn-new" class="tb-btn" title="Yeni boş devre">Yeni</button>
+        <button id="btn-import-json" class="tb-btn" title="JSON devre dosyası yükle">Aç</button>
+        <input id="file-import-json" type="file" accept=".json" style="display:none" />
+        <button id="btn-export-json" class="tb-btn" title="Devre ve kodu JSON olarak indir">JSON</button>
+        <button id="btn-export-svg" class="tb-btn" title="Devreyi vektörel SVG olarak indir">SVG</button>
+        <button id="btn-export-png" class="tb-btn" title="Devreyi PNG görsel olarak indir">PNG</button>
+      </div>
+
+      <div class="tb-sep"></div>
+
+      <div class="tb-group">
+        <button id="btn-undo" class="tb-btn" title="Geri Al (Ctrl+Z)">↶</button>
+        <button id="btn-redo" class="tb-btn" title="Yinele (Ctrl+Y)">↷</button>
+        <button id="btn-rotate" class="tb-btn" title="90° Döndür (R)">⟳ 90°</button>
+        <button id="btn-duplicate" class="tb-btn" title="Çoğalt (Ctrl+D)">Çoğalt</button>
+        <button id="btn-delete" class="tb-btn" title="Sil (Del)">Sil</button>
+      </div>
+
+      <div class="tb-sep"></div>
+
+      <div class="tb-group">
+        <div id="wire-colors" class="wire-colors"></div>
+        <button id="btn-wire-style" class="tb-btn" title="Kablo çizim şekli (Köşeli / Eğri)">Köşeli</button>
+      </div>
+
+      <div class="tb-sep"></div>
+
+      <div class="tb-group">
+        <button id="btn-zoom-out" class="tb-btn" title="Uzaklaştır">−</button>
+        <span id="zoom-level" class="zoom-pill">100%</span>
+        <button id="btn-zoom-in" class="tb-btn" title="Yakınlaştır">+</button>
+        <button id="btn-zoom-fit" class="tb-btn" title="Devreyi ekrana sığdır">Sığdır</button>
+      </div>
+
+      <div style="flex:1"></div>
+
+      <div class="tb-group">
+        <button id="btn-audio-toggle" class="tb-btn" title="Buzzer sesini aç/kapat">🔇</button>
+        <button id="btn-view-3d" class="tb-btn" title="Etkileşimli 3D Masaüstü Görünümü (Orbit/Zoom)">🧊 3D</button>
+        <button id="btn-code-toggle" class="tb-btn active" title="Kod ve Seri Monitör panelini aç/kapat">&lt;/&gt; Kod</button>
+        <button id="btn-sim-toggle" class="tb-btn sim-btn">▶ Başlat</button>
+      </div>
+    </header>
+
+    <!-- ANA ÇALIŞMA ALANI -->
+    <div class="workspace">
+      <!-- SOL PANEL: MALZEME KÜTÜPHANESİ -->
+      <aside class="left-panel">
+        <div class="panel-header">
+          <span>Malzeme Kütüphanesi</span>
+          <span id="lib-total-count" class="count-badge">0 parça</span>
+        </div>
+        <div class="lib-search-wrap">
+          <input id="lib-search" class="da-input" type="search" placeholder="Türkçe / İngilizce ara (LED, ESP32, direnç...)" />
+        </div>
+        <div id="lib-categories" class="cat-bar"></div>
+        <div id="lib-list" class="lib-list"></div>
+      </aside>
+
+      <!-- ORTA ALAN: TAM BOY SONSUZ TUVAL + 3D MASAÜSTÜ -->
+      <main class="center-column">
+        <div class="canvas-wrap">
+          <svg id="circuit-canvas" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div id="probe-tooltip" class="probe-tooltip" style="display:none"></div>
+          <div id="view3d-overlay" class="view3d-overlay" style="display:none">
+            <canvas id="canvas-3d"></canvas>
+            <div class="hud-3d">
+              <span class="hud-3d-title">🧊 3D Masaüstü (Sürükle: Döndür • Tekerlek: Yakınlaştır • Shift+Sürükle: Kaydır)</span>
+              <div class="hud-3d-btns">
+                <button class="tb-btn" data-cam3d="iso">İzometrik</button>
+                <button class="tb-btn" data-cam3d="top">Üstten</button>
+                <button class="tb-btn" data-cam3d="front">Önden</button>
+                <button class="tb-btn" data-cam3d="spin">⟳ Tur</button>
+                <button id="btn-close-3d" class="tb-btn active">2D'ye Dön</button>
+              </div>
+            </div>
+          </div>
+          <div class="canvas-hint-bar">
+            <strong id="project-title">Devre Atölyesi</strong> • <span id="status-text">Hazır</span>
+          </div>
+        </div>
+      </main>
+
+      <!-- SAĞ PANEL: ÖZELLİKLER, ETKİ PANELİ, AĞ/SD, NETLİST, UYARILAR -->
+      <aside class="right-panel">
+        <div class="right-tabs">
+          <button class="right-tab-btn active" data-tab="inspector">Özellik</button>
+          <button class="right-tab-btn" data-tab="controls">Etki</button>
+          <button class="right-tab-btn" data-tab="vlab">Ağ/SD</button>
+          <button class="right-tab-btn" data-tab="netlist">Net</button>
+          <button class="right-tab-btn" data-tab="warnings">Uyarı <span id="warn-badge" class="tab-badge"></span></button>
+        </div>
+        <div id="pane-inspector" class="right-tab-pane active"></div>
+        <div id="pane-controls" class="right-tab-pane"></div>
+        <div id="pane-vlab" class="right-tab-pane"></div>
+        <div id="pane-netlist" class="right-tab-pane"></div>
+        <div id="pane-warnings" class="right-tab-pane"></div>
+      </aside>
+
+      <!-- YENİDEN BOYUTLANDIRMA AYIRICISI -->
+      <div id="code-resizer" class="code-resizer" title="Kod panelini genişlet/daralt"></div>
+
+      <!-- SAĞ KOD DÜZENLEYİCİ & SERİ MONİTÖR (TİNKERCAD TARZI) -->
+      <section id="code-drawer" class="code-drawer">
+        <div class="code-header">
+          <div class="code-header-row">
+            <select id="code-board-select" class="tb-select" title="Kodlanacak kartı seç"></select>
+            <div style="flex:1"></div>
+            <button id="btn-code-restore" class="tb-btn" title="Örnek kodu geri yükle">Örnek</button>
+            <button id="btn-code-run" class="tb-btn sim-btn" style="padding:3px 9px;">▶ Çalıştır</button>
+            <button id="btn-code-stop" class="tb-btn" disabled>⏹ Dur</button>
+          </div>
+          <div class="code-header-row">
+            <div id="code-tabs" class="code-tabs"></div>
+            <button id="btn-add-tab" class="tb-btn" title="Yeni sekme (.h) ekle">+ Sekme</button>
+          </div>
+        </div>
+        <div class="code-body">
+          <div class="editor-pane">
+            <div id="code-gutter" class="code-gutter"></div>
+            <div class="code-edit-stack">
+              <pre id="code-highlight" aria-hidden="true"></pre>
+              <textarea id="code-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+            </div>
+          </div>
+          <div class="io-pane">
+            <div class="io-subhead">
+              <span>Seri Monitör</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <label style="display:flex;align-items:center;gap:3px;font-weight:400;cursor:pointer;">
+                  <input id="chk-serial-time" type="checkbox" /> Zaman
+                </label>
+                <button id="btn-serial-clear" class="tb-btn" style="padding:2px 6px;font-size:10.5px;">Temizle</button>
+              </div>
+            </div>
+            <div id="serial-output" class="serial-output"></div>
+            <div class="serial-send-bar">
+              <input id="serial-input" class="da-input" type="text" placeholder="Seri porta veri gönder (Enter)..." style="padding:4px 7px;" />
+              <button id="btn-serial-send" class="btn-primary small">Gönder</button>
+            </div>
+            <div class="io-subhead">
+              <span>Hata &amp; Derleme Konsolu</span>
+            </div>
+            <div id="code-console" class="code-console">
+              <div class="console-empty">Derleme / çalışma zamanı hatası yok.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- Çevrimdışı klasik script yükleme (file:// uyumlu, derleme gerektirmez) -->
+  <script src="js/utils.js"></script>
+  <script src="js/breadboard.js"></script>
+  <script src="js/catalog-boards.js"></script>
+  <script src="js/catalog-components.js"></script>
+  <script src="js/netlist.js"></script>
+  <script src="js/spice-solver.js"></script>
+  <script src="js/simulator.js"></script>
+  <script src="js/mcu-lang.js"></script>
+  <script src="js/virtual-peripherals.js"></script>
+  <script src="js/mcu-runtime.js"></script>
+  <script src="js/canvas.js"></script>
+  <script src="js/view3d.js"></script>
+  <script src="js/storage.js"></script>
+  <script src="js/editor.js"></script>
+  <script src="js/examples.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
